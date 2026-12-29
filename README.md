@@ -7,10 +7,10 @@ conversation is about to resume. KVCue explores whether a serving system can
 use that time to load the conversation’s key–value (KV) cache onto a worker
 before the user presses Send.
 
-**Milestone 1 runs on BLIS.** The Python experiment runner replays synthetic
-traffic through two simulated vLLM workers with bounded local caches and
-load-based llm-d routing. Shared storage, client hints, and cache-aware routing
-are planned. All current timings are simulated.
+**Milestones 1 and 2 run on CPU.** The Python runner compares local KV caching
+(A) with on-demand retrieval from bounded shared storage (B). Both use BLIS,
+two simulated vLLM workers and the same load-based llm-d router. All timings
+are simulated. Client hints and cache-aware routing are planned.
 
 ## Run the baseline
 
@@ -45,9 +45,28 @@ These commands read saved results without starting BLIS. Comparisons require
 the same input trace. The [runbook](docs/runbook.md#5-halve-the-cache-budget)
 shows how to change the KV budget and compare the resulting latencies.
 
-Run `make check` for formatting, lint, and tests, or `make test-core` to test
-without BLIS. These use uv and the committed Python lockfile. If uv is
-missing, run `python3 -m venv .venv` then `.venv/bin/python -m pip install uv`.
+## Run the shared-cache experiment
+
+Build the separate storage-enabled BLIS executable once on macOS or Linux.
+The [two-request trace](configs/traces/cross-worker.json) demonstrates one
+worker retrieving a prefix that the other published.
+
+```sh
+make setup-shared
+make shared ARGS="--trace configs/traces/cross-worker.json"
+make shared ARGS="--trace runs/example/trace.json --out runs/shared"
+make report RUN=runs/example COMPARE=runs/shared
+```
+
+In the [seed 42 comparison](docs/shared-cache.md), token reuse increased
+from 55.76% to 62.42% while p95 time to first token rose from 79.989 ms to
+154.946 ms. See the [runbook](docs/runbook.md#6-test-shared-storage) for
+capacity controls, fault injection and how to verify the transfer.
+
+Run `make check` with both executables for lint, formatting and all tests,
+or `make test-core` without BLIS. These use uv and the committed Python
+lockfile. If uv is missing, run `python3 -m venv .venv` then
+`.venv/bin/python -m pip install uv`.
 
 ## Project map
 
@@ -57,6 +76,7 @@ missing, run `python3 -m venv .venv` then `.venv/bin/python -m pip install uv`.
 | [Routing policy](configs/blis/load-only.yaml) | How the embedded llm-d router selects workers |
 | [Contracts](src/kvcue/contracts.py) | Requests, results, and the backend interface |
 | [Adapters](src/kvcue/adapters/) | How an external tool executes the trace |
+| [Shared cache](src/kvcue/cache/shared.py) | Block identity, admission, LRU eviction and read validation |
 | [Experiments](src/kvcue/experiments/) | Traffic generation, replay, validation, and metrics |
 | [Reports](src/kvcue/experiments/reporting.py) | Terminal charts, Markdown output and comparisons |
 | [Tests](tests/) | Unit checks and end-to-end replay |
@@ -125,10 +145,8 @@ traffic intensity across experiments.
 
 ## Next milestone
 
-Variant B will add a bounded shared cache and on-demand transfers. Replay the
-same trace with the same routing policy to isolate the effect of cross-worker
-reuse. Report the extra memory and network traffic alongside latency.
-
-The [roadmap](PROJECT_CONTEXT.md#13-roadmap) adds shared storage, client hints,
-and cache-aware routing in stages. A later CPU experiment will check whether
-restoring real KV tensors preserves model output. GPU validation is optional.
+Milestone 3 will introduce a Python gateway and an optional early client
+signal. The first experiment will test whether a worker can prepare a prefix
+before demand and still handle late or cancelled hints correctly.
+The [roadmap](PROJECT_CONTEXT.md#13-roadmap) covers routing, tensor validation
+and optional GPU experiments.

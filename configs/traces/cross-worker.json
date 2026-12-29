@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "seed": 42,
+  "requests": [
+    {
+      "arrival_us": 1000,
+      "prefix_group": 3,
+      "prefix_tokens": 256,
+      "suffix_tokens": 32,
+      "output_tokens": 8
+    },
+    {
+      "arrival_us": 501000,
+      "prefix_group": 3,
+      "prefix_tokens": 256,
+      "suffix_tokens": 32,
+      "output_tokens": 8
+    }
+  ]
+}

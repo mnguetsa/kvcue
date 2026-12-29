@@ -1,8 +1,8 @@
 # KVCue runbook
 
-Use this guide to run **variant A** on a laptop. You’ll follow a request
-through two simulated vLLM workers, check whether a replay is identical,
-then halve the KV cache budget and measure the effect.
+Use this guide to run **variants A and B** on a laptop. You’ll follow a request
+through two simulated vLLM workers, check replay, halve the local KV budget
+and [test shared storage](#6-test-shared-storage).
 
 Run the shell commands from the KVCue repository root in the **same terminal**
 (zsh or Bash). If you already have `.tools/blis`, start with the
@@ -197,6 +197,88 @@ Keep the whole walkthrough directory with your notes, including the Git
 revision (`git rev-parse HEAD`) and any local changes (`git status --short`).
 Git ignores `runs/` and `.tools/`.
 
+## 6. Test shared storage
+
+Use macOS or Linux. Run `make setup-shared` once with Git and Go 1.27.4,
+or set `KVCUE_BLIS_SHARED` to the matching storage-enabled executable. This
+build lives at `.tools/blis-shared` alongside the original `.tools/blis`.
+The version string includes `dirty` because the build script applies the
+repository’s storage patch to a temporary checkout. It checks the upstream
+commit and the storage interface version before installing.
+
+```sh
+make setup-shared
+mkdir -p runs
+study=$(mktemp -d runs/shared.XXXXXX)
+echo "$study"
+make baseline ARGS="--trace configs/traces/cross-worker.json --out $study/local"
+make shared ARGS="--trace $study/local/trace.json --out $study/shared"
+cat "$study/shared/raw/storage.jsonl"
+```
+
+Read the last two request rows in each report. In A, worker 1 processes all
+288 prompt tokens. In B, it retrieves 256 and computes the remaining 32.
+Find the `read` event for `request_1`. Its `worker` is `instance_1` and
+`source_blocks` attributes 16 blocks to `instance_0`. That is direct evidence
+of a simulated cross-worker read. The `External` column alone also includes
+worker-local CPU cache hits.
+
+Try a device with lower bandwidth and three ways a transfer can fail.
+
+```sh
+make shared ARGS="--trace $study/local/trace.json --device sata_ssd"
+make shared ARGS="--trace $study/local/trace.json --shared-mib 1"
+make shared ARGS="--trace $study/local/trace.json --fault offline"
+make shared ARGS="--trace $study/local/trace.json --fault corrupt"
+```
+
+The slower device should still return the prefix. In the other three runs,
+both requests should complete with all 576 input tokens uncached. A corrupt
+read consumes transfer time before the worker recomputes.
+
+### Compare the 1,000-request workload
+
+```sh
+make baseline ARGS="--seed 42 --requests 1000 --out $study/a"
+make shared ARGS="--trace $study/a/trace.json --out $study/b"
+make report RUN="$study/a" COMPARE="$study/b" | tee "$study/comparison.md"
+make shared ARGS="--trace $study/a/trace.json --shared-mib 64 --out $study/small"
+make report RUN="$study/b" COMPARE="$study/small"
+```
+
+Compare completion counts before latency. Read the host and shared token
+counts separately, then check peak occupancy, evictions and transfer jobs.
+To repeat a custom B run, reuse its trace, worker count and `--config`
+directory and pass the same storage options recorded in `raw/shared.json`.
+The [shared-cache protocol](shared-cache.md) explains the results and limits.
+
+## 7. Diagnose TTFT
+
+With both BLIS executables installed, choose a new output directory. The
+default runs 12 simulations of 1,000 requests each for seed 42. The second
+command repeats the full [TTFT study](ttft-analysis.md) across five seeds.
+
+```sh
+make diagnose-ttft
+cat runs/ttft-study/report.md
+head -n 6 runs/ttft-study/42/requests.csv
+make diagnose-ttft ARGS="--out runs/ttft-repeat --seeds 42 43 44 45 46"
+```
+
+In the report, compare local and shared rows with the same spacing or output
+length. The timing columns use milliseconds. The offline and fast-read rows
+use the original arrivals. The fast-read run archives the 10× read rate
+override under `raw/overlay/`. Use this target to reproduce that override.
+
+Each seed's `requests.csv` pairs the original A and B runs by request ID,
+slowest B first. All times are **microseconds since arrival**. For a request
+with reads, subtract `first_submit_us` from `last_finish_us` for the span
+across all reads, including any gaps. Subtract `last_finish_us` from
+`b_schedule_us` to see how long it waited after the last read. A negative
+value means a job finished after scheduling. Check the job's status in
+`shared/raw/storage.jsonl` before attributing any wait to it. Empty read
+times indicate that no shared read job was recorded.
+
 ## Command reference
 
 Run `make baseline ARGS="--help"` to see all flags. You can also invoke
@@ -217,6 +299,11 @@ and `summary.json` in memory and leaves the directory unchanged. Add
 | `--blis` | Override `KVCUE_BLIS` and the default `.tools/blis` path |
 | `--out` | Write to a new directory. Its parent may already exist |
 | `--format` | Choose `text` or `json` for terminal output |
+| `--shared` | Run B. `make shared` supplies this flag |
+| `--shared-mib` | Shared capacity in MiB across workers, default 512 |
+| `--host-mib` | CPU staging and cache budget per worker in MiB, default 128 |
+| `--device` | Shared storage timing class, one of `nvme_gen4` (default), `nvme_gen3`, `sata_ssd` |
+| `--fault` | Shared store behavior, one of `none`, `offline`, `corrupt` |
 
 ## Test changes
 
@@ -234,7 +321,7 @@ may download development dependencies.
 | Command | What it checks |
 | --- | --- |
 | `make test-core` | Workload generation, adapter translation, validation and metrics without a BLIS binary |
-| `make test` | Unit tests plus real BLIS replay, capacity and missing-binary cases |
+| `make test` | Unit and integration tests. Run `make setup-blis` and `make setup-shared` first |
 | `make check` | Ruff formatting and lint checks, then the full test suite |
 
 ## Troubleshooting
@@ -242,6 +329,7 @@ may download development dependencies.
 | Symptom | Next step |
 | --- | --- |
 | `BLIS missing` or wrong revision | Check `echo "$KVCUE_BLIS"`. Use `unset KVCUE_BLIS` to return to the local build. Setup verifies an existing binary, so move an outdated copy aside before rebuilding |
+| `Shared BLIS missing` or `lacks bounded storage support` | Check `KVCUE_BLIS_SHARED` and run `make setup-shared`. An unmodified BLIS binary cannot enforce the requested shared budget |
 | `File exists` | Pick a fresh `--out` path, including after a failed run. KVCue protects previous files |
 | `expected KVCue trace version 1` | Pass the top-level `trace.json` to `--trace`. The files under `raw/` use BLIS formats |
 | BLIS replay failed | Run with `--out`, read `raw/blis.log` and check both YAML files. A partial directory can help explain the failure |

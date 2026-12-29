@@ -4,7 +4,7 @@
 
 KVCue is an independent systems research project. The first milestone is a GPU-free simulation.
 
-This document describes research objectives, constraints, and proposed experiments. Variant A runs on CPU with BLIS. See the [baseline protocol and simulated observations](docs/baseline.md). Hardware measurements are pending.
+This document describes research objectives, constraints, and proposed experiments. Variants [A](docs/baseline.md) and [B](docs/shared-cache.md) run on CPU with BLIS. Hardware measurements are pending.
 
 ## 1. Research question and objectives
 
@@ -206,8 +206,8 @@ Suggested keys use a versioned hash of namespace, model/execution compatibility 
 | Topic | Technology or approach | Status |
 | --- | --- | --- |
 | Gateway and control plane | Python | Confirmed for milestone 3. The gateway can share data models and test fixtures with the planned Python simulator adapters and workload tools. |
-| Simulator | BLIS v0.26.3 | Selected for offline baseline replay. See the [decision and alternatives](docs/architecture.md). |
-| Worker model | BLIS vLLM model with local KV blocks | Variant A tested with two simulated workers. Shared storage and client hints remain open. |
+| Simulator | BLIS v0.26.3 | Pinned release for A and a separate build with storage callbacks for B. See the [decision and alternatives](docs/architecture.md). |
+| Worker model | BLIS vLLM model with local KV blocks | B adds host staging and a Python directory for one bounded shared filesystem. Client hints remain open. |
 | CPU functional model | Qwen3-0.6B using Python, PyTorch and Transformers | Candidate; verify availability, model revision, cache APIs and memory footprint |
 | Real serving engine | vLLM with an OpenAI-compatible API and cache integration | Candidate for validation |
 | GPU model | Qwen3-4B-Instruct-2507 | Candidate |
@@ -402,12 +402,12 @@ Suggested engineering defaults:
 
 - [x] Pin BLIS, replay a seeded CPU workload, and document fidelity limits.
 - [x] Define the trace, backend, and per-request result contracts for variant A.
-- [ ] Define shared-cache and directory interfaces for variant B.
+- [x] Define shared-cache and directory interfaces for variant B.
 - [x] Run a deterministic local-cache baseline with two workers and verify sensitivity to KV capacity.
 - [ ] Build repeatable workload driver with prefix trees, hint timing/abandonment and open-loop arrivals.
 - [x] Save the input trace, native simulator files, normalized request rows and summary for replay.
 - [x] Display [human-readable reports](docs/runbook.md#read-the-report) and compare saved runs on the same trace. Possible cross-worker misses are inferred from request history. Cache residency remains unverified.
-- [ ] Implement shared external cache and metadata directory; model or enforce transfer constraints and real capacity.
+- [x] Simulate bounded shared KV storage, directory lookups and timed transfers. Verify cross-worker reads, stale entries and fallback on rejected or invalid data. [Protocol and limits](docs/shared-cache.md)
 - [ ] Expose stable gateway inference/prefetch endpoints; implement hint lifecycle, fallback, quotas and deduplication.
 - [ ] Implement cache-aware routing and bounded prefetch scheduling, with tests.
 - [ ] Run baseline/ablations and workload sweeps; analyze tail latency, redundant work, goodput and network/cache costs.
@@ -438,4 +438,4 @@ Relevant topics include attention and RoPE, continuous batching, FlashAttention,
 
 Review primary papers/documentation for vLLM/PagedAttention, FlashAttention, LMCache, Mooncake, llm-d and its simulator, BLIS, Vidur, and related proactive prefix caching/routing systems. Verify exact names, versions, interfaces and publication claims before using them. Record authors/title/year/URL, assumptions, cache tiers, prefetch trigger, scheduling policy, baseline and limitations in a literature matrix.
 
-**Next step** — Test cross-worker reuse with bounded shared storage in variant B. Keep the variant A trace and routing policy fixed. Verify admission, transfer costs, capacity enforcement and fallback before adding client hints.
+**Next step** — Milestone 3 adds the Python client hint lifecycle. Model an early signal and verify readiness, expiry, cancellation and demand fallback before changing the router.

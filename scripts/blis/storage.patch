@@ -1,0 +1,166 @@
+--- a/cmd/engine_driver_build.go
++++ b/cmd/engine_driver_build.go
+@@ -127,4 +127,7 @@
+ 		}
+ 		storage.share(eng, model)
++		if hook, ok := eng.(interface{ KVCueStorage(int, string) }); ok {
++			hook.KVCueStorage(index, model)
++		}
+ 		// --renderer-num-workers and --api-server-count are vLLM's API-server settings, which
+ 		// blis-schemas does not carry yet; the engine resolves them into the admission queue its
+--- a/engines/vllm/core/vllm/offloadtiers.go
++++ b/engines/vllm/core/vllm/offloadtiers.go
+@@ -539,4 +539,18 @@
+ }
+ 
++// KVCueStorage binds the single colocated replica to the native simulation clock.
++func (e *Engine) KVCueStorage(index int, model string) {
++	if e.off == nil || e.off.tiers == nil {
++		return
++	}
++	for _, b := range e.off.tiers.tiers {
++		if b.fs != nil {
++			b.fs.Worker = fmt.Sprintf("instance_%d", index)
++			b.fs.Model = model
++			b.fs.Now = func() int64 { return int64(e.off.tiers.now) }
++		}
++	}
++}
++
+ // tierNamespace is what the fs tier's FileMapper reads from the spec (FileMapper.from_offloading_spec,
+ // vllm/v1/kv_offload/file_mapper.py@3b3ffc97), as the engine knows it: the hash and chunk sizes, each
+--- a/engines/vllm/core/connector/tiering/fs.go
++++ b/engines/vllm/core/connector/tiering/fs.go
+@@ -12,4 +12,7 @@
+ 	"crypto/sha256"
+ 	"encoding/hex"
++	"encoding/json"
++	"math"
++	"os"
+ 	"fmt"
+ 	"sort"
+@@ -17,4 +20,52 @@
+ 	"strings"
+ )
++
++// KVCue storage bridge v2. The Python owner supplies a private socket.
++// BLIS still schedules every transfer and advances the virtual clock.
++var kvBridge *json.Encoder
++var kvReply *json.Decoder
++
++func init() {
++	if os.Getenv("KVCUE_BRIDGE_INFO") == "1" {
++		fmt.Println("kvcue-storage-v2")
++		os.Exit(0)
++	}
++	if fd := os.Getenv("KVCUE_STORAGE_FD"); fd != "" {
++		n, err := strconv.Atoi(fd)
++		if err != nil {
++			panic(err)
++		}
++		f := os.NewFile(uintptr(n), "kvcue-storage")
++		kvBridge, kvReply = json.NewEncoder(f), json.NewDecoder(f)
++	}
++}
++
++type storageReply struct {
++	Present []bool
++	Accepted, Written int
++}
++
++func (t *FSTier) exchange(op string, paths []string, j *fsJob) storageReply {
++	msg := map[string]any{
++		"op": op, "model": t.Model, "root": t.cfg.RootDir, "worker": t.Worker,
++		"keys": paths, "block_bytes": t.cfg.BlockBytes, "now_us": t.Now(),
++	}
++	if j != nil {
++		n := len(paths)
++		if j.job != nil {
++			n = len(j.job.RequestedKeys)
++		}
++		msg["request"], msg["chunks"] = j.req, n
++		msg["submitted_us"] = int64(math.Round(j.submit * 1e6))
++	}
++	if err := kvBridge.Encode(msg); err != nil {
++		panic(err)
++	}
++	var reply storageReply
++	if err := kvReply.Decode(&reply); err != nil {
++		panic(err)
++	}
++	return reply
++}
+ 
+ // FileStore is the file system a tier's root_dir names: the set of block files present. Two
+@@ -217,4 +268,5 @@
+ 
+ type fsJob struct {
++	submit float64
+ 	id    int
+ 	paths []string
+@@ -237,4 +289,7 @@
+ // submission order, as one load-priority thread runs them).
+ type FSTier struct {
++	Worker string
++	Model  string
++	Now    func() int64
+ 	cfg    FSConfig
+ 	files  FileStore
+@@ -260,4 +315,7 @@
+ 	// FsAsyncLookupManager.batch_lookup (fs/lookup.py:27-34@3b3ffc97): whether each block file exists.
+ 	t.lookup = newAsyncLookup(func(keys []Key, _ *ReqContext) []bool {
++		if kvBridge != nil {
++			return t.exchange("lookup", t.paths(keys), nil).Present
++		}
+ 		out := make([]bool, len(keys))
+ 		for i, k := range keys {
+@@ -308,5 +366,5 @@
+ func (t *FSTier) SubmitStore(j *TransferJob) {
+ 	t.queued = append(t.queued, &fsJob{id: j.ID, paths: t.paths(j.Keys), keys: append([]Key(nil), j.Keys...), store: true,
+-		req: reqOf(j)})
++		req: reqOf(j), submit: j.SubmitTime})
+ }
+ 
+@@ -314,5 +372,5 @@
+ // when it runs, on the pool thread.
+ func (t *FSTier) SubmitLoad(j *TransferJob) {
+-	t.queued = append(t.queued, &fsJob{id: j.ID, req: reqOf(j), job: j})
++	t.queued = append(t.queued, &fsJob{id: j.ID, req: reqOf(j), job: j, submit: j.SubmitTime})
+ }
+ 
+@@ -392,5 +450,13 @@
+ 	}
+ 	j.loaded = len(j.paths)
+-	if j.store {
++	if kvBridge != nil {
++		if j.store {
++			reply := t.exchange("store", j.paths, j)
++			j.blocks = reply.Written
++			j.loaded = reply.Accepted
++		} else {
++			j.loaded = t.exchange("read", j.paths, j).Accepted
++		}
++	} else if j.store {
+ 		for _, p := range j.paths {
+ 			if !t.files.Exists(p) {
+@@ -435,5 +501,7 @@
+ 		res := JobResult{ID: j.id, Success: j.loaded == len(j.paths), HasTransferTime: true,
+ 			TransferBytes: int64(j.blocks) * t.cfg.BlockBytes, HasTransferBytes: true}
+-		if j.store {
++		if j.store && !res.Success {
++			t.lookup.markMiss(j.keys)
++		} else if j.store {
+ 			// A successful store makes previously absent keys known present (mark_present).
+ 			t.lookup.markPresent(j.keys)
+--- a/cmd/engine_build.go
++++ b/cmd/engine_build.go
+@@ -1983,4 +1983,9 @@
+ 	}
+ 	bytes := e.blocksOf(int64(t.Tokens)) * k.SequenceVariableBytes(int(e.blockSize))
++	// KVCue's shared filesystem transfers every TP shard on the same link.
++	// SequenceVariableBytes prices a single shard in the colocated fixture.
++	if t.Tier != cpuTierDevice {
++		bytes *= int64(e.own.WorldSize())
++	}
+ 	price := k.TierTime(t.Tier, dir, bytes, 1)
+ 	if price < 0 || price >= time.Duration(math.MaxInt64/2) {

@@ -23,6 +23,10 @@ def _ms(us: int | None) -> str:
     return f"{us / 1000:,.3f} ms" if us is not None else "n/a"
 
 
+def _mib(size: int) -> str:
+    return f"{size / 2**20:,.2f} MiB"
+
+
 def _bar(value: int | None, scale: int) -> str:
     width = round(20 * value / scale) if value and scale else 0
     return ("█" * width or ("▏" if value else "")).ljust(20)
@@ -52,6 +56,20 @@ class Report:
     def prefixes(self) -> PrefixStats:
         return prefix_stats(self.trace, self.rows)
 
+    @property
+    def shared(self) -> dict:
+        return self.summary["backend"].get("shared", {})
+
+    def storage_setup(self) -> str:
+        s = self.shared
+        if not s:
+            return "A · local KV only"
+        fault = f" · fault {s['fault']}" if s["fault"] != "none" else ""
+        return (
+            f"B · {s['host_mib']} MiB host/worker · "
+            f"{s['shared_mib']} MiB shared ({s['device']}){fault}"
+        )
+
     def setup(self) -> str:
         backend = self.summary["backend"]
         version = backend.get("version", "").split("+")[0]
@@ -63,6 +81,8 @@ class Report:
             parts.append(_count(backend["workers"], "worker"))
         if "kv_bytes_per_device" in backend:
             parts.append(f"{backend['kv_bytes_per_device'] / 2**20:g} MiB KV/device")
+        if "registry_overlay" in backend:
+            parts.append(f"BLIS overlay {backend['registry_overlay']}")
         return " · ".join(parts)
 
     def render(self) -> str:
@@ -71,6 +91,7 @@ class Report:
         done, total = m["completed"], m["submitted"]
         lines = [
             _heading("KVCue experiment · simulated inference", "="),
+            self.storage_setup(),
             f"{self.setup()} · seed {self.trace.seed} · protocol {self.summary['protocol']}",
         ]
         if "kv_blocks_per_worker" in backend and "block_tokens" in backend:
@@ -92,6 +113,8 @@ class Report:
             lines += self._reuse()
         else:
             lines += ["", "No completed requests. Latency and cache reuse are unavailable."]
+        if self.shared:
+            lines += self._storage()
         if total <= 10:
             lines += [
                 "",
@@ -101,6 +124,37 @@ class Report:
                 self._requests(),
             ]
         return "\n".join(lines) + "\n"
+
+    def _storage(self) -> list[str]:
+        s = self.shared
+        rows = [("Shared jobs", "Count", "Scheduled", "Accepted", "Total job time")]
+        for op, accepted in (("read", "loaded_bytes"), ("store", "published_bytes")):
+            rows.append(
+                (
+                    op.title(),
+                    f"{s[op + '_jobs']:,}",
+                    _mib(s[op + "_bytes"]),
+                    _mib(s[accepted]),
+                    _ms(s[op + "_job_us"]),
+                )
+            )
+        return [
+            "",
+            _heading("Shared storage"),
+            f"External reuse includes {s['host_tokens']:,} host tokens and "
+            f"{s['disk_tokens']:,} shared tokens.",
+            f"Peak occupancy reached {_mib(s['peak_bytes'])} of {s['shared_mib']} MiB "
+            f"with {_count(s['evictions'], 'block eviction')}.",
+            "",
+            _table(rows),
+            "",
+            f"Cross-worker reads   {_count(s['cross_worker_reads'], 'job')} · "
+            f"{_mib(s['cross_worker_bytes'])} from other workers",
+            "",
+            "Accepted writes count newly published blocks. Job times can overlap.",
+            f"Rejected writes {s['rejected_stores']:,} · Missing reads {s['missing_reads']:,} "
+            f"· Invalid reads {s['invalid_reads']:,}",
+        ]
 
     def _workers(self) -> list[str]:
         done = self.metrics["completed"]
@@ -213,8 +267,10 @@ def compare(first: Report, second: Report, first_name: str, second_name: str) ->
         "",
         f"    Reference   {first_name}",
         f"                {first.setup()}",
+        f"                {first.storage_setup()}",
         f"    Comparison  {second_name}",
         f"                {second.setup()}",
+        f"                {second.storage_setup()}",
         "",
     ]
     rows = [("Measure", "Reference", "Comparison", "Change")]
@@ -228,6 +284,17 @@ def compare(first: Report, second: Report, first_name: str, second_name: str) ->
         ("Preemptions", a["preemptions"], b["preemptions"]),
     ]:
         rows.append((label, f"{x:,}", f"{y:,}", f"{y - x:+,}"))
+    if first.shared or second.shared:
+        for label, key in [
+            ("Host tokens reused", "host_tokens"),
+            ("Shared tokens reused", "disk_tokens"),
+            ("Cross-worker read jobs", "cross_worker_reads"),
+            ("Shared read bytes", "read_bytes"),
+            ("Shared write bytes", "store_bytes"),
+            ("Shared block evictions", "evictions"),
+        ]:
+            x, y = first.shared.get(key, 0), second.shared.get(key, 0)
+            rows.append((label, f"{x:,}", f"{y:,}", f"{y - x:+,}"))
     for label, x, y, denominator in [
         ("Request hit rate", first.prefixes.hits, second.prefixes.hits, "completed"),
         (

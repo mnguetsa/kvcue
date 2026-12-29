@@ -10,7 +10,8 @@ scenario, validation and comparison. Python calls an isolated executable.
 The deciding test is whether replaying identical arrivals reproduces each
 request’s placement, timing and cache use. The [baseline](baseline.md) passes
 this test on CPU. BLIS also models [shared secondary storage](https://github.com/inference-sim/inference-sim/blob/v0.26.3/cmd/engine_tier_storage.go).
-Milestone 2 must still test capacity enforcement and cross-worker reuse.
+The [shared-cache experiment](shared-cache.md) tests its storage callbacks
+and capacity limits.
 
 [llm-d-inference-sim](https://github.com/llm-d/llm-d-inference-sim) serves
 real-time HTTP and gRPC requests and publishes cache events. Consider it for
@@ -22,6 +23,16 @@ before demand, choose a destination, observe readiness, and cancel it?
 BLIS exposes [scheduler prefetch depth](https://github.com/inference-sim/inference-sim/blob/v0.26.3/substrate/contracts/spec/deployment/deployment.go).
 That setting alone cannot establish that the client caused a transfer.
 Verify this seam before comparing hint policies.
+
+## Decision 002 · Bound shared storage at the file operation
+
+Variant B builds a separate BLIS binary. A small [patch](../scripts/blis/storage.patch)
+for the pinned simulator passes lookups and completed storage jobs to the
+Python runner over an inherited socket. Python makes admission and eviction
+decisions before BLIS continues. BLIS advances virtual time and handles
+fallback, so subsequent scheduling and placement can respond to the transfer.
+The patch also charges the shared link for every tensor-parallel shard.
+See the [protocol](shared-cache.md) for the sizing checks and limitations.
 
 ## How to change the system
 
@@ -37,8 +48,13 @@ src/kvcue/
     reporting.py         Render terminal and Markdown reports and comparisons
   adapters/
     blis.py              Translate trace formats and invoke the binary
+    blis_storage.py      Apply the B configuration and handle storage callbacks
+  cache/
+    shared.py            In-memory KV directory and bounded LRU storage
 configs/blis/            Versioned scenario and routing configuration
-scripts/                 Tool setup
+configs/diagnostics/     Sensitivity controls for the pinned simulator
+configs/traces/          Small controlled experiments
+scripts/                 Tool setup and repeatable TTFT investigation
 tests/unit/              Workload, validation, metrics and translation
 tests/integration/       Real executable, replay and capacity checks
 ```
@@ -57,7 +73,6 @@ A change in measurement semantics needs a new protocol version.
 
 | Milestone | Where the change belongs | What to verify |
 | --- | --- | --- |
-| 2 · Shared cache | Add a scenario under `configs/` and extend adapter measurements | Same trace and routing, bounded shared storage, observable cross-worker hits |
 | 3 · Client signal | Add Python `gateway/` and extend the trace schema for hint events | Timing, expiry, cancellation and safe demand fallback |
 | 4 · Routing | Add policy configs or Python `policies/` for custom decisions | Separate locality from queue pressure and prefetch effects |
 | 5 · Experiments | Extend `experiments/` with sweeps and analysis | Matched traces, resource budgets and uncertainty |

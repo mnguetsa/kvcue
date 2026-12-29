@@ -2,12 +2,15 @@ UV ?= $(if $(wildcard .venv/bin/uv),.venv/bin/uv,uv)
 UV_RUN = $(UV) run --locked --no-editable
 export PYTHONPATH := $(CURDIR)/src
 
-.PHONY: help setup-blis baseline report test test-core check
+.PHONY: help setup-blis setup-shared baseline shared report diagnose-ttft test test-core check
 help:
 	@echo 'See docs/runbook.md for setup, examples, and troubleshooting.'
 	@echo 'make setup-blis Build the pinned external BLIS executable'
+	@echo 'make setup-shared Build the separate BLIS binary with storage callbacks'
 	@echo 'make baseline   Run variant A. Optional ARGS="--out runs/example" or FORMAT=json'
+	@echo 'make shared     Run variant B. Optional ARGS="--trace runs/example/trace.json"'
 	@echo 'make report     Read a saved RUN=runs/example and optionally COMPARE=runs/other'
+	@echo 'make diagnose-ttft  Replay TTFT controls. Optional ARGS="--seeds 42 43"'
 	@echo 'make test       Run all tests, including BLIS integration'
 	@echo 'make test-core  Run unit tests without the simulator'
 	@echo 'make check      Check formatting, lint, and run tests'
@@ -15,12 +18,21 @@ help:
 setup-blis:
 	python3 scripts/build_blis.py
 
+setup-shared:
+	python3 scripts/build_blis.py --shared
+
 FORMAT ?= text
 baseline:
 	@python3 -m kvcue.cli --format $(FORMAT) $(ARGS)
 
+shared:
+	@python3 -m kvcue.cli --shared --format $(FORMAT) $(ARGS)
+
 report:
 	@python3 -m kvcue.report $(if $(RUN),"$(RUN)") $(if $(COMPARE),--compare "$(COMPARE)")
+
+diagnose-ttft:
+	@python3 scripts/diagnose_ttft.py $(ARGS)
 
 test:
 	$(UV_RUN) pytest -q
