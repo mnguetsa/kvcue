@@ -7,9 +7,48 @@ conversation is about to resume. KVCue explores whether a serving system can
 use that time to load the conversation’s key–value (KV) cache onto a worker
 before the user presses Send.
 
-**KVCue is in the design stage.** The [project context](PROJECT_CONTEXT.md)
-documents the proposed architecture and experiments. The first prototype will
-run without a GPU. No implementation or benchmark results are available yet.
+**Milestone 1 runs on BLIS.** The Python experiment runner replays synthetic
+traffic through two simulated vLLM workers with bounded local caches and
+load-based llm-d routing. Shared storage, client hints, and cache-aware routing
+are planned. All current timings are simulated.
+
+## Run the baseline
+
+**[Follow the runbook](docs/runbook.md)** to set up BLIS, trace a cache hit,
+replay a run, and see what changes when you halve the cache budget.
+
+Use Python 3.11 or newer and Make. From the repository root, build the
+[pinned BLIS simulator](https://github.com/inference-sim/inference-sim/tree/v0.26.3)
+once with Git and Go 1.27.4. If you have the matching executable, set
+`KVCUE_BLIS` to its path and skip the build. Python needs no third-party
+runtime packages, GPU, model weights, or network services.
+
+```sh
+make setup-blis
+make baseline
+make baseline ARGS="--seed 42 --out runs/example"
+make baseline ARGS="--trace runs/example/trace.json --out runs/replay"
+cmp runs/example/results.jsonl runs/replay/results.jsonl
+```
+
+Run `make check` for formatting, lint, and tests, or `make test-core` to test
+without BLIS. These use uv and the committed Python lockfile. If uv is
+missing, run `python3 -m venv .venv` then `.venv/bin/python -m pip install uv`.
+
+## Project map
+
+| Start here | What you can change |
+| --- | --- |
+| [Scenario](configs/blis/scenario.yaml) | Modeled hardware, worker limits, and KV capacity |
+| [Routing policy](configs/blis/load-only.yaml) | How the embedded llm-d router selects workers |
+| [Contracts](src/kvcue/contracts.py) | Requests, results, and the backend interface |
+| [Adapters](src/kvcue/adapters/) | How an external tool executes the trace |
+| [Experiments](src/kvcue/experiments/) | Traffic generation, replay, validation, and metrics |
+| [Tests](tests/) | Unit checks and end-to-end replay |
+
+See the [architecture guide](docs/architecture.md) for how to add or remove a
+tool and the [experiment protocol](docs/baseline.md) for trace replay and
+measurement definitions.
 
 ## Research question
 
@@ -25,7 +64,7 @@ the answer.
 
 1. **Signal an upcoming request.** The client sends an optional reference to a
    known conversation prefix. It can keep unfinished text on the device.
-2. **Prepare a worker.** The gateway checks authorization, cache locations,
+2. **Prepare a worker.** The Python gateway checks authorization, cache locations,
    queue depth, and free memory. If a transfer looks worthwhile, a worker
    fetches missing blocks from a shared cache that can hold state produced by
    other workers. Foreground requests take priority over speculative transfers.
@@ -69,11 +108,11 @@ traffic intensity across experiments.
   bytes, evictions, and load imbalance. Estimate serving cost separately,
   including the cost of shared storage and transfers.
 
-## First milestone
+## Next milestone
 
-Build a reproducible simulation of variant A with at least two workers, request
-queues, and bounded local caches. Replaying a seeded trace should reproduce the
-same routing decisions, evictions, TTFT, and prefill counts.
+Variant B will add a bounded shared cache and on-demand transfers. Replay the
+same trace with the same routing policy to isolate the effect of cross-worker
+reuse. Report the extra memory and network traffic alongside latency.
 
 The [roadmap](PROJECT_CONTEXT.md#13-roadmap) adds shared storage, client hints,
 and cache-aware routing in stages. A later CPU experiment will check whether

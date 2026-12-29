@@ -4,7 +4,7 @@
 
 KVCue is an independent systems research project. The first milestone is a GPU-free simulation.
 
-This document describes research objectives, constraints, and proposed experiments. Implementation and measurements are pending.
+This document describes research objectives, constraints, and proposed experiments. Variant A runs on CPU with BLIS. See the [baseline protocol and simulated observations](docs/baseline.md). Hardware measurements are pending.
 
 ## 1. Research question and objectives
 
@@ -72,7 +72,7 @@ The timeline approximation assumes overlap is possible; actual contention and in
 - GPU validation is optional and requires approved resources and a budget.
 - Focus on constrained worker memory, network bandwidth/latency, shared-cache capacity and realistic contention, rather than assuming unbounded infrastructure.
 - Use synthetic workloads or approved public data.
-- Section 7 lists candidate tools. Validate each choice before adopting it.
+- The gateway and control plane will use Python. Section 7 distinguishes this decision from the tools still under evaluation.
 
 ## 4. Architecture (proposed)
 
@@ -81,7 +81,7 @@ The timeline approximation assumes overlap is possible; actual contention and in
 ```mermaid
 flowchart LR
     Client["Client / workload driver"]
-    Gateway["Go gateway / orchestrator"]
+    Gateway["Python gateway / orchestrator"]
     Directory["Cache directory + worker state"]
     Store["Shared external KV storage"]
     W1["Worker A: local KV + scheduler"]
@@ -203,11 +203,11 @@ Suggested keys use a versioned hash of namespace, model/execution compatibility 
 
 ## 7. Technical decisions and alternatives
 
-| Topic | Candidate | Status |
+| Topic | Technology or approach | Status |
 | --- | --- | --- |
-| Gateway language | Go | Proposed |
-| Simulator | llm-d-inference-sim, BLIS, or Vidur | Check versions, APIs, and support for the proposed experiments |
-| Worker model | Queueing, block KV allocation, prefix lookup, LRU baseline, prefill/decode/transfer timing, offload and retrieval | Proposed simulation requirements |
+| Gateway and control plane | Python | Confirmed for milestone 3. The gateway can share data models and test fixtures with the planned Python simulator adapters and workload tools. |
+| Simulator | BLIS v0.26.3 | Selected for offline baseline replay. See the [decision and alternatives](docs/architecture.md). |
+| Worker model | BLIS vLLM model with local KV blocks | Variant A tested with two simulated workers. Shared storage and client hints remain open. |
 | CPU functional model | Qwen3-0.6B using Python, PyTorch and Transformers | Candidate; verify availability, model revision, cache APIs and memory footprint |
 | Real serving engine | vLLM with an OpenAI-compatible API and cache integration | Candidate for validation |
 | GPU model | Qwen3-4B-Instruct-2507 | Candidate |
@@ -226,7 +226,7 @@ Do not assume Redis is the preferred bulk-tensor store just because it is a dire
 
 ### Baseline routing and cache-aware routing
 
-Implement simple reference policies first: round-robin or least-loaded (define which per experiment), then local-prefix-aware routing. For worker w, a possible objective is:
+The baseline balances active requests through the embedded llm-d router. Compare it with local-prefix-aware routing in a later experiment. For worker w, a possible objective is:
 
 ```text
 estimated_TTFT(w) =
@@ -372,46 +372,16 @@ The first MVP should satisfy these acceptance criteria (proposed):
 
 Define numerical performance targets after measuring the baseline.
 
-## 11. Proposed repository structure and coding conventions
+## 11. Repository structure and coding conventions
 
-Adapt this proposed layout as the implementation develops.
-
-```text
-PROJECT_CONTEXT.md
-README.md
-docs/
-  architecture.md
-  research-plan.md
-  adr/
-  experiment-protocol.md
-cmd/
-  gateway/
-internal/
-  gateway/
-  router/
-  prefetch/
-  directory/
-  cache/
-  worker/
-  telemetry/
-sim/
-  configs/
-  adapters/
-  workloads/
-cpu-validation/
-benchmarks/
-  scenarios/
-  configs/
-  analysis/
-  results/              # small summaries or manifest; large raw output ignored
-deploy/
-  compose/
-tests/
-```
+The [architecture guide](docs/architecture.md) maps current modules and future milestones.
+Keep simulator-specific details in adapters. The [baseline protocol](docs/baseline.md)
+defines the current workload, capacity check, and measurement limits.
 
 Suggested engineering defaults:
 
-- Go for gateway/control-plane code; Python for simulator adapters, real-tensor validation, workload generation and analysis.
+- Keep routing and prefetch policies independent of the Python HTTP layer so the simulator can exercise the same logic directly.
+- Use Python for simulator adapters, real-tensor validation, workload generation and analysis.
 - First select and inspect a simulator's supported runtime/control interfaces. Do not assume it exposes a vLLM-compatible remote cache API. Keep worker interactions behind a minimal interface and implement a deterministic fake for policy unit tests.
 - Favor isolated components and narrow dependency interfaces over distributed infrastructure at the first milestone. In-process state is sufficient for a deterministic harness; add actual processes/network boundaries when studying transfer/coordination effects.
 - Use versioned, typed configuration with safe defaults; document units (bytes vs GiB, ms vs s, bits/s vs bytes/s).
@@ -430,11 +400,12 @@ Suggested engineering defaults:
 
 ### Pending implementation tasks
 
-- [ ] Select/pin GPU-free simulator; do a minimal smoke test and document fidelity limitations.
-- [ ] Define worker/cache/directory interfaces and experiment clock; agree on baseline semantics and schema.
-- [ ] Implement a minimal deterministic local-only baseline with bounded cache and queues.
+- [x] Pin BLIS, replay a seeded CPU workload, and document fidelity limits.
+- [x] Define the trace, backend, and per-request result contracts for variant A.
+- [ ] Define shared-cache and directory interfaces for variant B.
+- [x] Run a deterministic local-cache baseline with two workers and verify sensitivity to KV capacity.
 - [ ] Build repeatable workload driver with prefix trees, hint timing/abandonment and open-loop arrivals.
-- [ ] Instrument baseline and store raw benchmark outputs.
+- [x] Save the input trace, native simulator files, normalized request rows and summary for replay.
 - [ ] Implement shared external cache and metadata directory; model or enforce transfer constraints and real capacity.
 - [ ] Expose stable gateway inference/prefetch endpoints; implement hint lifecycle, fallback, quotas and deduplication.
 - [ ] Implement cache-aware routing and bounded prefetch scheduling, with tests.
@@ -450,7 +421,7 @@ Suggested engineering defaults:
 | 0 — Establish project | Repository inventory, README, versioned experiment plan, simulator choice/ADR | GPU-free smoke test; exact baseline and workload plan documented |
 | 1 — Baseline | Simulated worker queues, local KV allocator, conventional routing, workload generator, metrics | Repeatable reference runs; finite resource constraints verified |
 | 2 — Shared cache | Capacity-bounded external cache, directory, transfer model, demand retrieval | Cross-worker prefix reuse demonstrated; fallback and integrity tests pass |
-| 3 — Client signal | Go gateway and asynchronous prefetch with admission, lifecycle and cancellation | Early hint improves readiness in a controlled case; no correctness dependency on hint |
+| 3 — Client signal | Python gateway with asynchronous prefetch, hint admission, expiry, and cancellation | An early hint improves readiness in a controlled test. Inference still works when hints are missing, late, or cancelled. |
 | 4 — Cache-aware routing | Locality/queue-aware policy, resource caps, policy switches | Deterministic routing tests and independent feature ablations |
 | 5 — Research experiments | Baselines A–D plus attribution runs; parameter sweeps, raw data, plots and cost sensitivity | Reproducible conclusions, uncertainty and negative cases documented |
 | 6 — CPU validation | Qwen small-model tensor reuse/transport proof of concept | Correct resumed inference or documented compatibility limits; measured serialization/transfer separately |
@@ -466,4 +437,4 @@ Relevant topics include attention and RoPE, continuous batching, FlashAttention,
 
 Review primary papers/documentation for vLLM/PagedAttention, FlashAttention, LMCache, Mooncake, llm-d and its simulator, BLIS, Vidur, and related proactive prefix caching/routing systems. Verify exact names, versions, interfaces and publication claims before using them. Record authors/title/year/URL, assumptions, cache tiers, prefetch trigger, scheduling policy, baseline and limitations in a literature matrix.
 
-**Next step** — Evaluate simulator support for a reproducible baseline with deterministic workers, bounded local caches, simple routing, and a seeded request trace. Record time to first token, prefill work, and capacity use before introducing shared storage or prefetching.
+**Next step** — Test cross-worker reuse with bounded shared storage in variant B. Keep the variant A trace and routing policy fixed. Verify admission, transfer costs, capacity enforcement and fallback before adding client hints.
