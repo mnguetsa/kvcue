@@ -10,6 +10,8 @@ from pathlib import Path
 
 from kvcue.adapters.blis_storage import BRIDGE, SharedConfig, StorageBridge
 from kvcue.contracts import Measurement, Result, Trace
+from kvcue.gateway.observations import ReadStats, observe
+from kvcue.gateway.signals import Gateway, Warmup, replay
 
 REVISION = "e87bb7095c704e83b456f514bf3972ba26e976df"
 FIELDS = (
@@ -20,7 +22,9 @@ FIELDS = (
 ).split(",")
 
 
-def encode_trace(trace: Trace, directory: Path, *, shared: bool = False) -> None:
+def encode_trace(
+    trace: Trace, directory: Path, *, shared: bool = False, jobs: dict[int, Warmup] | None = None
+) -> None:
     # BLIS treats "generated" as a record of the original deployment, with no tiers.
     # "converted" lets the scenario specify offload for a portable demand-only trace.
     mode = "converted" if shared else "generated"
@@ -31,15 +35,22 @@ def encode_trace(trace: Trace, directory: Path, *, shared: bool = False) -> None
     with (directory / "trace.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=FIELDS)
         writer.writeheader()
-        for i, req in enumerate(trace.requests):
+        # BLIS seeds each synthetic suffix by request ID. Never renumber demand.
+        records = [
+            (r.arrival_us, i, r, r.arrival_us + 60_000_000) for i, r in enumerate(trace.requests)
+        ]
+        records.extend(
+            (j.request.arrival_us, i, j.request, j.deadline_us) for i, j in (jobs or {}).items()
+        )
+        for _, i, req, deadline in sorted(records):
             # BLIS adds prefix_length to input_tokens when reconstructing a prompt.
             writer.writerow(
                 dict(
                     request_id=i,
-                    client_id="chat",
+                    client_id=req.client_id,
                     tenant_id="public",
                     round_index=0,
-                    prefix_group=f"p{req.prefix_group}" if req.prefix_tokens else "",
+                    prefix_group=trace.prefix_label(req) if req.prefix_tokens else "",
                     prefix_length=req.prefix_tokens,
                     streaming="true",
                     input_tokens=req.suffix_tokens,
@@ -49,7 +60,7 @@ def encode_trace(trace: Trace, directory: Path, *, shared: bool = False) -> None
                     audio_tokens=0,
                     video_tokens=0,
                     reason_ratio=0,
-                    deadline_us=req.arrival_us + 60_000_000,
+                    deadline_us=deadline,
                     arrival_time_us=req.arrival_us,
                     first_chunk_time_us=0,
                     last_chunk_time_us=0,
@@ -92,6 +103,50 @@ def decode_result(data: dict, version: str, workers: int) -> Measurement:
     )
 
 
+def _separate_work(
+    trace: Trace,
+    gateway: Gateway,
+    jobs: dict[int, Warmup],
+    measurement: Measurement,
+    bridge: StorageBridge | None,
+    data: dict,
+    directory: Path,
+) -> Measurement:
+    """Reconcile the extra BLIS requests before calculating demand percentiles."""
+    by_id = {r.request_id: r for r in measurement.rows}
+    expected = len(trace.requests) + len(jobs)
+    if len(measurement.rows) != expected or set(by_id) != set(range(expected)):
+        raise ValueError("BLIS lost or duplicated a warm-up or demand request")
+    native = {r["id"]: r for r in data["request_rows"]}
+    reads = {}
+    work = {}
+    for i, job in jobs.items():
+        row = by_id.pop(i)
+        if row.arrival_us != job.request.arrival_us or (
+            row.status == "completed"
+            and (
+                row.e2e_us is None
+                or row.prompt_tokens != job.request.prompt_tokens
+                or not row.worker
+                or not 0 <= row.external_tokens + row.local_tokens <= row.prompt_tokens
+            )
+        ):
+            raise ValueError("invalid warm-up measurement")
+        work[i] = row
+        if bridge:
+            key = f"request_{i}"
+            sources = native[key].get("cached_tokens_by_source", {})
+            reads[i] = ReadStats(
+                bridge.read_bytes[key], bridge.cross_client_bytes[key], sources.get("disk", 0)
+            )
+    rows = list(by_id.values())
+    stats, events = observe(trace, gateway, rows, work, reads)
+    with (directory / "hints.jsonl").open("w", encoding="utf-8") as stream:
+        for event in events:
+            print(json.dumps(event), file=stream)
+    return Measurement(rows, {**measurement.metadata, "prefetch": stats})
+
+
 @dataclass(frozen=True)
 class BlisBackend:
     binary: Path
@@ -99,6 +154,7 @@ class BlisBackend:
     workers: int
     shared: SharedConfig | None = None
     registry_overlay: Path | None = None
+    prefetch: bool = False
 
     def run(self, trace: Trace, directory: Path) -> Measurement:
         if not self.binary.is_file():
@@ -117,6 +173,8 @@ class BlisBackend:
         (directory / "version.json").write_text(info, encoding="utf-8")
         for filename in ("scenario.yaml", "load-only.yaml"):
             shutil.copyfile(self.config / filename, directory / filename)
+        gateway = replay(trace) if self.prefetch else None
+        jobs = gateway.warmups(len(trace.requests)) if gateway else {}
         bridge = None
         if self.shared:
             marker = subprocess.check_output(
@@ -128,8 +186,15 @@ class BlisBackend:
             if marker.strip() != BRIDGE:
                 raise ValueError("BLIS lacks bounded storage support. Run 'make setup-shared'.")
             self.shared.prepare(directory)
-            bridge = StorageBridge(self.shared)
-        encode_trace(trace, directory, shared=bridge is not None)
+            clients = {}
+            if trace.hints or any(r.client_id != "chat" for r in trace.requests):
+                clients = {f"request_{i}": r.client_id for i, r in enumerate(trace.requests)}
+                clients.update({f"request_{i}": j.request.client_id for i, j in jobs.items()})
+            bridge = StorageBridge(self.shared, clients)
+        encode_trace(trace, directory, shared=bridge is not None, jobs=jobs)
+        last_arrival = max(
+            [trace.requests[-1].arrival_us, *(j.request.arrival_us for j in jobs.values())]
+        )
         # Allow the last arrival its full deadline and extra time to drain.
         command = [
             binary,
@@ -147,7 +212,7 @@ class BlisBackend:
             "--num-instances",
             str(self.workers),
             "--horizon",
-            str(trace.requests[-1].arrival_us + 120_000_000),
+            str(last_arrival + 120_000_000),
         ]
         if self.registry_overlay:
             shutil.copytree(self.registry_overlay, directory / "overlay")
@@ -169,7 +234,11 @@ class BlisBackend:
             if self.registry_overlay:
                 measurement.metadata["registry_overlay"] = self.registry_overlay.name
             if bridge:
-                measurement.metadata["shared"] = bridge.summary(data)
+                measurement.metadata["shared"] = bridge.summary(
+                    data, {f"request_{i}" for i in jobs}
+                )
+            if gateway:
+                return _separate_work(trace, gateway, jobs, measurement, bridge, data, directory)
             return measurement
         except (KeyError, TypeError) as exc:
             raise ValueError(f"unexpected BLIS result in {result}: {exc}") from exc

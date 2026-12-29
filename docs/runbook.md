@@ -1,8 +1,9 @@
 # KVCue runbook
 
-Use this guide to run **variants A and B** on a laptop. You’ll follow a request
-through two simulated vLLM workers, check replay, halve the local KV budget
-and [test shared storage](#6-test-shared-storage).
+Use this guide to run **A, B, C and B with hints** on a laptop. Follow a
+request through two simulated vLLM workers, check replay, halve the local KV
+budget, [test shared storage](#6-test-shared-storage) and
+[send hints from multiple clients](#8-replay-client-hints).
 
 Run the shell commands from the KVCue repository root in the **same terminal**
 (zsh or Bash). If you already have `.tools/blis`, start with the
@@ -279,6 +280,66 @@ value means a job finished after scheduling. Check the job's status in
 `shared/raw/storage.jsonl` before attributing any wait to it. Empty read
 times indicate that no shared read job was recorded.
 
+## 8. Replay client hints
+
+Build both executables once with `make setup-blis` and `make setup-shared`.
+All commands below use the Python gateway in simulated time. Run from the
+repository root. Choose a new output directory for each study.
+
+### Watch two clients exchange public prefixes
+
+```sh
+study=runs/client-demo
+trace=configs/traces/multi-client.json
+make shared ARGS="--trace $trace --out $study/demand"
+make prefetch TRACE="$trace" ARGS="--out $study/early"
+make report RUN="$study/demand" COMPARE="$study/early"
+cat "$study/early/raw/hints.jsonl"
+grep '"op": "read"' "$study/early/raw/storage.jsonl"
+```
+
+In the per-request rows, compare IDs 2 and 3. Each changes from 256 external
+tokens to 256 local tokens. Look for `source_clients` in the read log.
+Alpha's warm-up should load 16 blocks from beta and vice versa. Both
+clients use the event ID `turn-2` independently. Only the two groups in
+`public_prefixes` are shared. To isolate speculative computation without
+shared retrieval, run `make baseline ARGS="--trace $trace --prefetch"`.
+
+### Move a private prefix away from a busy worker
+
+```sh
+make prefetch TRACE=configs/traces/busy-worker.json ARGS="--out $study/busy"
+cat "$study/busy/raw/hints.jsonl"
+make hint-study ARGS="--out $study/controls"
+cat "$study/controls/report.md"
+```
+
+Inspect `source_outstanding`, `source_awaiting_schedule` and
+`target_outstanding` at dispatch. The first worker has 12 outstanding,
+including four waiting for their first scheduled batch. The second worker
+has none. Compare the source and demand workers and check that cross-client
+bytes stay at zero. The study also tests 50, 20 and 0 ms lead times and
+cancellation before dispatch. Look at follow-up latency and all-demand
+p95 separately.
+
+### Generate a sustained workload
+
+```sh
+make shared ARGS="--seed 42 --requests 1000 --clients 8 --lead-ms 100 --out $study/load"
+make prefetch TRACE="$study/load/trace.json" ARGS="--out $study/load-hints"
+make report RUN="$study/load" COMPARE="$study/load-hints"
+make hint-study ARGS="--out $study/five-seeds --seeds 42 43 44 45 46"
+```
+
+The first run generates the hints and ignores them. The second enables
+them on the same input. For a single generated run you can also use
+`make prefetch ARGS="--clients 8 --requests 1000 --lead-ms 100"`.
+The final command runs both controlled fixtures
+and 20 sustained simulations with 100 and 200 ms of notice. Read
+`$study/five-seeds/report.md` alongside the [results and measurement
+limits](client-hints.md). Each linked run includes its native trace,
+timing, workload and output files.
+
 ## Command reference
 
 Run `make baseline ARGS="--help"` to see all flags. You can also invoke
@@ -293,7 +354,9 @@ and `summary.json` in memory and leaves the directory unchanged. Add
 | Option | Use |
 | --- | --- |
 | `--seed`, `--requests` | Generate a workload. Defaults are 42 and 1,000 |
-| `--trace` | Load a KVCue `trace.json`. Omit both generation flags |
+| `--clients`, `--lead-ms` | Generate multiple clients and potential hints. Lead defaults to 100 ms |
+| `--trace` | Load an existing KVCue trace. Omit generation flags |
+| `--prefetch` | Execute hints with the configured storage. `make prefetch` enables shared storage and defaults to the two-client fixture |
 | `--workers` | Set the simulated replica count. Default is 2 |
 | `--config` | Directory with both YAML files. Default is `configs/blis/` |
 | `--blis` | Override `KVCUE_BLIS` and the default `.tools/blis` path |

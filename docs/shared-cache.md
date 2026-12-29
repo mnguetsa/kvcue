@@ -2,7 +2,8 @@
 
 The [runbook](runbook.md#6-test-shared-storage) reproduces these experiments
 on CPU. They test whether two simulated workers can share KV blocks and
-what they pay to do so. There are no client hints or routing changes.
+what they pay to do so. Variant B ignores client hints. The
+[client experiments](client-hints.md) turn them on under the same router.
 
 ## What changed from A
 
@@ -30,7 +31,8 @@ The separate host and shared token counts help interpret the result.
 
 The directory starts empty for every replay. Keys include the model, storage
 root and BLIS file identity, which carries the layout, group and block hash.
-The synthetic workload has a single public tenant. The directory holds block
+The synthetic workload has a single public tenant. Version 2 traces isolate
+private prefixes by client and allow shared groups explicitly. The directory holds block
 metadata only. Numerical tensor validation and multi-tenant serving remain
 outside this experiment.
 

@@ -46,7 +46,7 @@ def prefix_stats(trace: Trace, rows: list[Result]) -> PrefixStats:
     """Count observed reuse and flag misses with an earlier completion elsewhere."""
     stats = PrefixStats()
     # Keep the earliest finish per worker. Requests can finish out of arrival order.
-    history: dict[int, dict[str, Result]] = {}
+    history: dict[str, dict[str, Result]] = {}
     for request, row in zip(trace.requests, rows, strict=True):
         if row.status != "completed":
             continue
@@ -54,7 +54,7 @@ def prefix_stats(trace: Trace, rows: list[Result]) -> PrefixStats:
         stats.hits += hit
         if not request.prefix_tokens:
             continue
-        group = history.setdefault(request.prefix_group, {})
+        group = history.setdefault(trace.prefix_label(request), {})
         if group:
             stats.repeats += 1
             stats.repeat_hits += hit

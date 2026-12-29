@@ -50,7 +50,10 @@ offload:
 class StorageBridge:
     """Process each storage event synchronously in BLIS event order."""
 
-    def __init__(self, config: SharedConfig):
+    def __init__(self, config: SharedConfig, clients: dict[str, str] | None = None):
+        self.clients = clients or {}
+        self.read_bytes = Counter()
+        self.cross_client_bytes = Counter()
         self.config = config
         self.cache = SharedCache(config.shared_mib * MIB)
         self.block_bytes = None
@@ -97,8 +100,12 @@ class StorageBridge:
         counts[op + "_bytes"] += volume
         counts[op + "_job_us"] += elapsed
         event = {k: v for k, v in msg.items() if k != "keys"}
+        request = msg.get("request")
+        client = self.clients.get(request)
+        if self.clients:
+            event["client_id"] = client
         if op == "store":
-            added = cache.publish(keys, size, worker) if online else None
+            added = cache.publish(keys, size, worker, client) if online else None
             accepted = len(keys) if added is not None else 0
             counts["rejected_stores"] += int(added is None)
             counts["published_bytes"] += added or 0
@@ -106,6 +113,12 @@ class StorageBridge:
             reply = {"accepted": accepted, "written": (added or 0) // size}
         else:
             blocks, status = cache.read(keys, size, corrupt=self.config.fault == "corrupt")
+            self.read_bytes[request] += volume
+            if self.clients:
+                writers = Counter(b.client_id for b in blocks if b.client_id is not None)
+                event["source_clients"] = dict(writers)
+                if client:
+                    self.cross_client_bytes[request] += (writers.total() - writers[client]) * size
             sources = Counter(block.writer for block in blocks)
             remote = len(blocks) - sources[worker]
             counts["loaded_bytes"] += len(blocks) * size
@@ -144,7 +157,7 @@ class StorageBridge:
                     raise
                 return process.wait()
 
-    def summary(self, data: dict) -> dict:
+    def summary(self, data: dict, speculative: set[str] | None = None) -> dict:
         memory = data["reports"]["kernel"]["colocated"]["memory"]
         expected = memory["kv_bytes_per_block"] * memory["gpus_per_replica"]
         # A trace with no full blocks can legitimately produce no storage callbacks.
@@ -152,7 +165,7 @@ class StorageBridge:
             raise ValueError("shared KV block size differs from the simulated transfer size")
         sources = Counter()
         for row in data["request_rows"]:
-            if row["fate"] != "completed":
+            if row["fate"] != "completed" or (speculative and row["id"] in speculative):
                 continue
             by_source = row.get("cached_tokens_by_source", {})
             if by_source.get("host", 0) + by_source.get("disk", 0) != row.get(
@@ -167,6 +180,7 @@ class StorageBridge:
             "block_bytes": expected,
             **asdict(self.config),
             **self.counts,
+            **({"cross_client_bytes": self.cross_client_bytes.total()} if self.clients else {}),
             "peak_bytes": self.cache.peak,
             "resident_bytes": self.cache.used,
             "evictions": self.cache.evictions,

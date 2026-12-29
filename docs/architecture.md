@@ -18,12 +18,6 @@ real-time HTTP and gRPC requests and publishes cache events. Consider it for
 gateway integration tests if we need a live endpoint. Running both simulators
 now would give us two clocks and two sets of configuration to reconcile.
 
-**Open question for milestone 3.** Can we submit a hint at a specific time
-before demand, choose a destination, observe readiness, and cancel it?
-BLIS exposes [scheduler prefetch depth](https://github.com/inference-sim/inference-sim/blob/v0.26.3/substrate/contracts/spec/deployment/deployment.go).
-That setting alone cannot establish that the client caused a transfer.
-Verify this seam before comparing hint policies.
-
 ## Decision 002 · Bound shared storage at the file operation
 
 Variant B builds a separate BLIS binary. A small [patch](../scripts/blis/storage.patch)
@@ -34,13 +28,46 @@ fallback, so subsequent scheduling and placement can respond to the transfer.
 The patch also charges the shared link for every tensor-parallel shard.
 See the [protocol](shared-cache.md) for the sizing checks and limitations.
 
+## Decision 003 · Multiple clients share selected prefixes across workers
+
+```mermaid
+flowchart LR
+    A[Client alpha] -->|hint and demand| G[Python gateway]
+    B[Client beta] -->|hint and demand| G
+    G -->|bounded warm-ups and original demand| R[BLIS load-based router]
+    R --> W0[Worker 0 with local KV]
+    R --> W1[Worker 1 with local KV]
+    W0 <-->|publish and retrieve| S[Bounded shared KV]
+    W1 <-->|publish and retrieve| S
+    S --> L[Publisher and transfer log]
+    G --> H[Hint lifecycle log]
+```
+
+The shared store decouples the **client** that produced a prefix from the
+client that can use it, and the **worker** that published it from the worker
+that serves the next request. The [experiments](client-hints.md) exercise
+these dimensions separately. Two clients can share an approved system prefix.
+One client can also move a private prefix away from a busy worker.
+
+The trace supplies trusted synthetic identities and a server-owned allowlist.
+The gateway resolves a reference to a prior request, admits limited speculative
+work and schedules it before the prompt. The simulator still chooses a worker
+for every request. Its [replay interface](https://github.com/inference-sim/inference-sim/blob/v0.26.3/sim/workload/replay.go#L34-L99)
+accepts requests and deadlines. We use a one-token warm-up because that
+interface exposes no standalone client KV copy. Stable demand IDs preserve
+the simulator's [per-request token streams](https://github.com/inference-sim/inference-sim/blob/v0.26.3/sim/workload/streams.go#L84-L89).
+No future worker assignment or timing result informs admission.
+
 ## How to change the system
 
 ```text
 src/kvcue/
   cli.py                 Select the backend and parse arguments
   report.py              Validate and display saved runs without a simulator
-  contracts.py           Request, Trace, Result, Measurement, Backend
+  contracts.py           Request, Hint, Trace, Result, Measurement, Backend
+  gateway/
+    signals.py           Client-scoped admission, cancellation and replay
+    observations.py      Reconcile preparation, demand and worker backlog
   experiments/
     workload.py          Generate or reload a versioned trace
     runner.py            Execute, validate and save a run
@@ -54,7 +81,7 @@ src/kvcue/
 configs/blis/            Versioned scenario and routing configuration
 configs/diagnostics/     Sensitivity controls for the pinned simulator
 configs/traces/          Small controlled experiments
-scripts/                 Tool setup and repeatable TTFT investigation
+scripts/                 Tool setup, TTFT diagnosis and client hint experiments
 tests/unit/              Workload, validation, metrics and translation
 tests/integration/       Real executable, replay and capacity checks
 ```
@@ -73,7 +100,6 @@ A change in measurement semantics needs a new protocol version.
 
 | Milestone | Where the change belongs | What to verify |
 | --- | --- | --- |
-| 3 · Client signal | Add Python `gateway/` and extend the trace schema for hint events | Timing, expiry, cancellation and safe demand fallback |
 | 4 · Routing | Add policy configs or Python `policies/` for custom decisions | Separate locality from queue pressure and prefetch effects |
 | 5 · Experiments | Extend `experiments/` with sweeps and analysis | Matched traces, resource budgets and uncertainty |
 | 6 · Tensor validation | Add a separate CPU validation adapter and optional dependencies | Restored model output matches the reference within tolerance |

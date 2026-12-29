@@ -16,6 +16,7 @@ class Block:
     key: Key
     size: int
     writer: str
+    client_id: str | None = None
 
 
 class SharedCache:
@@ -31,7 +32,9 @@ class SharedCache:
     def contains(self, key: Key) -> bool:
         return key in self.directory
 
-    def publish(self, keys: list[Key], size: int, worker: str) -> int | None:
+    def publish(
+        self, keys: list[Key], size: int, worker: str, client_id: str | None = None
+    ) -> int | None:
         """Publish the complete transfer or reject it. Return newly stored bytes."""
         if size <= 0:
             raise ValueError("block size must be positive")
@@ -60,7 +63,7 @@ class SharedCache:
                 self.used -= self.directory.pop(key).size
                 self.evictions += 1
         for key in pending:
-            self.directory[key] = Block(key, size, worker)
+            self.directory[key] = Block(key, size, worker, client_id)
         self.used += added
         self.peak = max(self.peak, self.used)
         return added

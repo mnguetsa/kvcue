@@ -87,7 +87,6 @@ load-based router changed worker for 324 of 1,000 requests on seed 42.
 These runs measure the whole configuration in BLIS, with no client hints.
 They do not establish hardware latency or a benefit from prefetching.
 
-A useful next test is to start retrieval ahead of arrival and record whether
-the prefix is ready when the worker would otherwise schedule the request.
-Compare against recomputing on the same worker, including the cost of unused
-prefetches.
+The [client hint experiments](client-hints.md) now test early preparation
+against on-demand retrieval and local computation, including the costs of
+late requests and mismatched worker placement.

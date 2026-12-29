@@ -7,10 +7,17 @@ conversation is about to resume. KVCue explores whether a serving system can
 use that time to load the conversation’s key–value (KV) cache onto a worker
 before the user presses Send.
 
-**Milestones 1 and 2 run on CPU.** The Python runner compares local KV caching
-(A) with on-demand retrieval from bounded shared storage (B). Both use BLIS,
-two simulated vLLM workers and the same load-based llm-d router. All timings
-are simulated. Client hints and cache-aware routing are planned.
+**Milestones 1–3 run on CPU.** Multiple clients can send hints to a Python
+gateway before their final prompts arrive. Two simulated vLLM workers share
+bounded KV storage for two reasons.
+
+- A different client can reuse a common, explicitly shared prefix, such as a
+  public system prompt. Each client's private prefixes stay separate.
+- When the worker holding a prefix has a long queue, another worker can
+  retrieve the prefix and serve the client.
+
+BLIS measures both cases with the same load-based llm-d router. All timings
+are simulated. Cache-aware routing is the next experiment.
 
 ## Run the baseline
 
@@ -63,6 +70,20 @@ from 55.76% to 62.42% while p95 time to first token rose from 79.989 ms to
 154.946 ms. See the [runbook](docs/runbook.md#6-test-shared-storage) for
 capacity controls, fault injection and how to verify the transfer.
 
+## Run the client hint experiments
+
+```sh
+make prefetch
+make prefetch TRACE=configs/traces/busy-worker.json
+make hint-study ARGS="--out runs/hint-study --seeds 42 43 44 45 46"
+```
+
+In the [two-client experiment](docs/client-hints.md), each follow-up took
+37.064 ms with early preparation versus 46.436 ms on demand. With eight
+clients under sustained load, hints increased p95 TTFT across all five seeds.
+The [runbook](docs/runbook.md#8-replay-client-hints) shows how to verify
+the original publisher, worker backlog, extra computation and failed hints.
+
 Run `make check` with both executables for lint, formatting and all tests,
 or `make test-core` without BLIS. These use uv and the committed Python
 lockfile. If uv is missing, run `python3 -m venv .venv` then
@@ -77,6 +98,7 @@ lockfile. If uv is missing, run `python3 -m venv .venv` then
 | [Contracts](src/kvcue/contracts.py) | Requests, results, and the backend interface |
 | [Adapters](src/kvcue/adapters/) | How an external tool executes the trace |
 | [Shared cache](src/kvcue/cache/shared.py) | Block identity, admission, LRU eviction and read validation |
+| [Python gateway](src/kvcue/gateway/) | Client signals, permission checks, admission, expiry, cancellation and readiness |
 | [Experiments](src/kvcue/experiments/) | Traffic generation, replay, validation, and metrics |
 | [Reports](src/kvcue/experiments/reporting.py) | Terminal charts, Markdown output and comparisons |
 | [Tests](tests/) | Unit checks and end-to-end replay |
@@ -119,12 +141,13 @@ Replay the same seeded request trace across four configurations.
 | --- | --- | --- | --- |
 | A · Local baseline | Each worker reuses its own KV blocks | None | Ordinary load balancing |
 | B · Shared cache | Workers can also fetch shared blocks on demand | None | Same as A |
-| C · Local preparation | Local blocks only | Retain or prepare a prefix on one worker | Prefer the prepared worker |
-| D · KVCue | Local and shared blocks | Prefetch shared blocks before submission | Weigh cache readiness, queue depth, and capacity |
+| C · Local preparation | Local blocks only | Warm the known prefix with one output token | Same as A |
+| B + hints | Local and shared blocks | Warm the prefix with shared retrieval enabled | Same as A |
+| D · KVCue (planned) | Local and shared blocks | Prefetch before submission | Weigh cache readiness, queue depth, and capacity |
 
-Variant C will test local preparation without transferring blocks between
-workers. The exact preparation policy is still open. To separate the effects
-of routing and prefetching, also run B with each feature enabled individually.
+C measures speculative computation. B + hints also allows the warm-up to
+load blocks from another worker's published KV. Both use a synthetic request
+that competes for resources. The final prompt arrives independently.
 
 Keep worker resources, offered load, and model timing fixed within each
 comparison. Report storage capacity by tier and separate cold and warm runs.
@@ -145,8 +168,8 @@ traffic intensity across experiments.
 
 ## Next milestone
 
-Milestone 3 will introduce a Python gateway and an optional early client
-signal. The first experiment will test whether a worker can prepare a prefix
-before demand and still handle late or cancelled hints correctly.
+Milestone 4 will weigh queue pressure against local and shared prefix
+availability. Compare routing alone against client hints alone, then combine
+them and measure whether final requests reach the prepared worker.
 The [roadmap](PROJECT_CONTEXT.md#13-roadmap) covers routing, tensor validation
 and optional GPU experiments.

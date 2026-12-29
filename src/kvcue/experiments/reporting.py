@@ -60,13 +60,18 @@ class Report:
     def shared(self) -> dict:
         return self.summary["backend"].get("shared", {})
 
+    @property
+    def prefetch(self) -> dict:
+        return self.summary["backend"].get("prefetch", {})
+
     def storage_setup(self) -> str:
         s = self.shared
         if not s:
-            return "A · local KV only"
+            return "C · local KV with client hints" if self.prefetch else "A · local KV only"
+        label = "B + client hints" if self.prefetch else "B"
         fault = f" · fault {s['fault']}" if s["fault"] != "none" else ""
         return (
-            f"B · {s['host_mib']} MiB host/worker · "
+            f"{label} · {s['host_mib']} MiB host/worker · "
             f"{s['shared_mib']} MiB shared ({s['device']}){fault}"
         )
 
@@ -115,6 +120,27 @@ class Report:
             lines += ["", "No completed requests. Latency and cache reuse are unavailable."]
         if self.shared:
             lines += self._storage()
+        if self.prefetch:
+            p = self.prefetch
+            lines += [
+                "",
+                _heading("Client hints"),
+                f"{_count(p['signals'], 'signal')} from {_count(p['clients'], 'client')} · "
+                f"{p['admitted']} admitted · "
+                f"{p['completed']}/{p['dispatched']} warm-ups completed",
+                "    " + "   ".join(f"{k} {v}" for k, v in sorted(p["outcomes"].items())),
+                "Completed warm-ups computed "
+                f"{_count(p['computed_prompt_tokens'], 'prompt token')}, "
+                f"reused {_count(p['external_tokens'], 'external token')} "
+                f"and generated {_count(p['output_tokens'], 'token')}.",
+                f"Warm-up reads   {_mib(p['read_bytes'])} · {_mib(p['cross_client_bytes'])} from "
+                f"other clients · {_mib(p['unmatched_read_bytes'])} without a local match",
+                f"Local matches after a cross-client read   {p.get('cross_client_matches', 0)}",
+                "TTFT and request counts cover demand only. Storage jobs include warm-ups.",
+                "A local match requires early completion and full local reuse on the same worker.",
+            ]
+        elif self.trace.hints:
+            lines += ["", f"Client hints disabled · {len(self.trace.hints)} signals ignored"]
         if total <= 10:
             lines += [
                 "",
@@ -150,6 +176,11 @@ class Report:
             "",
             f"Cross-worker reads   {_count(s['cross_worker_reads'], 'job')} · "
             f"{_mib(s['cross_worker_bytes'])} from other workers",
+            *(
+                [f"Cross-client reads   {_mib(s['cross_client_bytes'])} from other clients"]
+                if "cross_client_bytes" in s
+                else []
+            ),
             "",
             "Accepted writes count newly published blocks. Job times can overlap.",
             f"Rejected writes {s['rejected_stores']:,} · Missing reads {s['missing_reads']:,} "
@@ -238,12 +269,26 @@ class Report:
         return lines
 
     def _requests(self) -> str:
-        rows = [("ID", "Group", "Worker", "Prompt", "Local", "External", "TTFT", "Status")]
+        clients = any(r.client_id != "chat" for r in self.trace.requests)
+        rows = [
+            (
+                "ID",
+                *(("Client",) if clients else ()),
+                "Group",
+                "Worker",
+                "Prompt",
+                "Local",
+                "External",
+                "TTFT",
+                "Status",
+            )
+        ]
         for req, row in zip(self.trace.requests, self.rows, strict=True):
             ok = row.status == "completed"
             rows.append(
                 (
                     row.request_id,
+                    *((req.client_id,) if clients else ()),
                     req.prefix_group if req.prefix_tokens else "–",
                     row.worker or "–",
                     req.prompt_tokens,
@@ -294,6 +339,16 @@ def compare(first: Report, second: Report, first_name: str, second_name: str) ->
             ("Shared block evictions", "evictions"),
         ]:
             x, y = first.shared.get(key, 0), second.shared.get(key, 0)
+            rows.append((label, f"{x:,}", f"{y:,}", f"{y - x:+,}"))
+    if first.prefetch or second.prefetch:
+        for label, key in [
+            ("Warm-ups dispatched", "dispatched"),
+            ("Warm-up prompt tokens computed", "computed_prompt_tokens"),
+            ("Warm-up read bytes", "read_bytes"),
+            ("Warm-up cross-client bytes", "cross_client_bytes"),
+            ("Unmatched warm-up read bytes", "unmatched_read_bytes"),
+        ]:
+            x, y = first.prefetch.get(key, 0), second.prefetch.get(key, 0)
             rows.append((label, f"{x:,}", f"{y:,}", f"{y - x:+,}"))
     for label, x, y, denominator in [
         ("Request hit rate", first.prefixes.hits, second.prefixes.hits, "completed"),

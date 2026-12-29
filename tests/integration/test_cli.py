@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from kvcue.experiments.workload import generate, load_trace
+from kvcue.report import load_report
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -61,6 +62,21 @@ def test_missing_binary_is_actionable(tmp_path):
     response = invoke("--blis", tmp_path / "missing")
     assert response.returncode != 0
     assert "make setup-blis" in response.stderr
+
+
+def test_make_prefetch_generates_and_replays_multiple_clients(tmp_path):
+    a, b = tmp_path / "generate", tmp_path / "replay"
+    text = subprocess.check_output(
+        ["make", "-s", "prefetch", f'ARGS=--requests 50 --clients 4 --lead-ms 80 --out "{a}"'],
+        cwd=ROOT,
+        text=True,
+    )
+    assert "Client hints" in text
+    assert load_report(a).prefetch["clients"] == 4
+    replayed = invoke("--shared", "--prefetch", "--trace", a / "trace.json", "--out", b)
+    assert replayed.returncode == 0, replayed.stderr
+    assert load_report(a).rows == load_report(b).rows
+    assert (a / "raw/hints.jsonl").read_bytes() == (b / "raw/hints.jsonl").read_bytes()
 
 
 def test_make_report_and_json_for_the_same_ten_requests(tmp_path):

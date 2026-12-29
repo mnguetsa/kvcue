@@ -4,7 +4,7 @@
 
 KVCue is an independent systems research project. The first milestone is a GPU-free simulation.
 
-This document describes research objectives, constraints, and proposed experiments. Variants [A](docs/baseline.md) and [B](docs/shared-cache.md) run on CPU with BLIS. Hardware measurements are pending.
+This document describes research objectives, constraints, and proposed experiments. Variants [A](docs/baseline.md), [B](docs/shared-cache.md), [C and B with client hints](docs/client-hints.md) run on CPU with BLIS. Hardware measurements are pending.
 
 ## 1. Research question and objectives
 
@@ -13,6 +13,8 @@ This document describes research objectives, constraints, and proposed experimen
 > Can client-driven KV cache prefetching combined with shared external cache storage and cache-aware routing reduce tail latency and redundant computation in distributed LLM inference systems under constrained memory and network resources?
 
 ### Primary objectives
+
+**Two reasons for shared storage.** Multiple independent clients send early hints. One client can reuse an explicitly shareable prefix computed for another client. Separately, an overloaded worker may already hold a client's prefix while a less busy worker could serve the request sooner. Shared KV lets that second worker retrieve the prefix before demand. Evaluate both cases, including simultaneous hints, while isolating private conversation history.
 
 1. Investigate whether a client can signal an upcoming inference request sufficiently early to prefetch valid KV cache blocks.
 2. Enable reuse of previously computed KV state across independent inference workers through a shared external cache.
@@ -80,7 +82,8 @@ The timeline approximation assumes overlap is possible; actual contention and in
 
 ```mermaid
 flowchart LR
-    Client["Client / workload driver"]
+    Client["Client A / workload driver"]
+    Other["Client B and other concurrent clients"]
     Gateway["Python gateway / orchestrator"]
     Directory["Cache directory + worker state"]
     Store["Shared external KV storage"]
@@ -91,6 +94,7 @@ flowchart LR
 
     Client -->|Early prefetch hint| Gateway
     Client -->|Final inference request| Gateway
+    Other -->|Independent hints and requests| Gateway
     Gateway <-->|Lookup / updates| Directory
     Gateway -->|Prefetch / inference| W1
     Gateway -->|Prefetch / inference| W2
@@ -114,7 +118,7 @@ Separate the control plane (client hints, routing, directory, reservations, tele
 
 | Component | Responsibilities |
 | --- | --- |
-| Client / workload generator | Track conversation prefix or server-issued prefix ID; simulate typing/start-of-turn signals, think time, final prompt submission and abandonment; collect latency from real timestamps |
+| Clients / workload generator | Track client-scoped events and authorized prefix references. Simulate concurrent hints, common system prompts, private histories, think time, demand and abandonment |
 | Gateway / orchestrator | Expose inference and prefetch APIs; validate hints; choose worker; manage hint lifecycle, reservations, timeouts, admission, deduplication, fallback and observability |
 | Cache directory | Track compatible block IDs, available locations, size, state, generation/version, expiry and worker health/queue/memory summaries; advisory metadata, not proof data is present |
 | Shared external cache | Capacity-bounded storage of immutable compatible KV blocks with get/put, expiry/eviction and integrity checks; allow workers to reuse cache regardless of which worker computed it |
@@ -159,7 +163,9 @@ Separate the control plane (client hints, routing, directory, reservations, tele
 
 Prefetch may be remote-to-worker or, depending on selected backend, remote-to-host-tier then GPU installation. Record precisely which tier is prefetched; a host-cache hit is not equivalent to a GPU-resident hit.
 
-## 6. API and data contracts (proposed, not implemented)
+## 6. API and data contracts
+
+The [Python simulation gateway](src/kvcue/gateway/signals.py) accepts timed prefetch, cancellation and demand events in process. [Version 2 traces](docs/client-hints.md) identify clients and explicitly shared prefix groups. Live HTTP endpoints and authenticated sessions remain proposed.
 
 The proposed gateway has two endpoints.
 
@@ -207,7 +213,7 @@ Suggested keys use a versioned hash of namespace, model/execution compatibility 
 | --- | --- | --- |
 | Gateway and control plane | Python | Confirmed for milestone 3. The gateway can share data models and test fixtures with the planned Python simulator adapters and workload tools. |
 | Simulator | BLIS v0.26.3 | Pinned release for A and a separate build with storage callbacks for B. See the [decision and alternatives](docs/architecture.md). |
-| Worker model | BLIS vLLM model with local KV blocks | B adds host staging and a Python directory for one bounded shared filesystem. Client hints remain open. |
+| Worker model | BLIS vLLM model with local KV blocks | B adds host staging and a Python directory for one bounded shared filesystem. Client hints use separately measured one-token warm-ups. |
 | CPU functional model | Qwen3-0.6B using Python, PyTorch and Transformers | Candidate; verify availability, model revision, cache APIs and memory footprint |
 | Real serving engine | vLLM with an OpenAI-compatible API and cache integration | Candidate for validation |
 | GPU model | Qwen3-4B-Instruct-2507 | Candidate |
@@ -267,7 +273,7 @@ Keep per-worker and global caps on speculative bytes, concurrency, reservations,
 | C | Local-only prefetch/warming or session-affinity preparation without external shared storage | Whether early client signaling/local placement alone helps |
 | D | Shared external cache + client-driven prefetch + cache-aware routing | Full proposed system |
 
-Define C carefully: a local-only system cannot fetch KV from a different worker's local cache unless transfer is explicitly allowed, which would change the experiment. C can retain/pin existing compatible local blocks, precompute a known exact prefix ahead of arrival where appropriate, and use affinity to the prepared worker. Document which mechanism it actually uses and account for speculative compute as well as bytes. If C is inapplicable to a given workload, say so.
+C currently prepares a known prefix through the ordinary router with shared retrieval disabled. The B + hints control runs the same preparation with shared retrieval enabled. Both measure extra computation separately and keep the final routing decision independent. D remains planned.
 
 ### Additional ablations for attribution
 
@@ -405,10 +411,12 @@ Suggested engineering defaults:
 - [x] Define shared-cache and directory interfaces for variant B.
 - [x] Run a deterministic local-cache baseline with two workers and verify sensitivity to KV capacity.
 - [ ] Build repeatable workload driver with prefix trees, hint timing/abandonment and open-loop arrivals.
+- [x] Replay multiple clients with independent hint timing, per-client quotas, expiry, cancellation and private or public prefixes. Prefix trees remain open.
 - [x] Save the input trace, native simulator files, normalized request rows and summary for replay.
 - [x] Display [human-readable reports](docs/runbook.md#read-the-report) and compare saved runs on the same trace. Possible cross-worker misses are inferred from request history. Cache residency remains unverified.
 - [x] Simulate bounded shared KV storage, directory lookups and timed transfers. Verify cross-worker reads, stale entries and fallback on rejected or invalid data. [Protocol and limits](docs/shared-cache.md)
-- [ ] Expose stable gateway inference/prefetch endpoints; implement hint lifecycle, fallback, quotas and deduplication.
+- [x] Demonstrate [cross-client reuse and retrieval away from a busy worker](docs/client-hints.md) and measure signal costs under sustained load.
+- [ ] Expose authenticated HTTP endpoints for live inference and prefetch.
 - [ ] Implement cache-aware routing and bounded prefetch scheduling, with tests.
 - [ ] Run baseline/ablations and workload sweeps; analyze tail latency, redundant work, goodput and network/cache costs.
 - [ ] Validate compatible KV serialization, transfer and resumed inference with a small CPU model.
@@ -438,4 +446,6 @@ Relevant topics include attention and RoPE, continuous batching, FlashAttention,
 
 Review primary papers/documentation for vLLM/PagedAttention, FlashAttention, LMCache, Mooncake, llm-d and its simulator, BLIS, Vidur, and related proactive prefix caching/routing systems. Verify exact names, versions, interfaces and publication claims before using them. Record authors/title/year/URL, assumptions, cache tiers, prefetch trigger, scheduling policy, baseline and limitations in a literature matrix.
 
-**Next step** — Milestone 3 adds the Python client hint lifecycle. Model an early signal and verify readiness, expiry, cancellation and demand fallback before changing the router.
+[LLM-Prefetch](https://ieeexplore.ieee.org/abstract/document/11477382) motivates explicit frontend signals. See the [experiment notes](docs/client-hints.md#relationship-to-llm-prefetch) for the published result, its scope and which comparisons KVCue measures independently.
+
+**Next step** — Milestone 4 tests whether routing based on locality and queue pressure can improve on the load-only controls. Compare routing with hints off and on, including several clients competing for the same prefix and cases where the original worker has a backlog.
