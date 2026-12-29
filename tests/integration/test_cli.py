@@ -24,7 +24,7 @@ def test_replay_preserves_routing_latency_and_cache_counts(tmp_path):
     assert load_trace(first / "trace.json") == generate(42, 100)
     replayed = invoke("--trace", first / "trace.json", "--out", second)
     assert replayed.returncode == 0, replayed.stderr
-    for name in ("results.jsonl", "summary.json", "trace.json", "raw/trace.csv"):
+    for name in ("results.jsonl", "summary.json", "trace.json", "raw/trace.csv", "report.md"):
         assert (first / name).read_bytes() == (second / name).read_bytes()
     report = json.loads(generated.stdout)
     assert report["backend"]["name"] == "blis"
@@ -61,3 +61,24 @@ def test_missing_binary_is_actionable(tmp_path):
     response = invoke("--blis", tmp_path / "missing")
     assert response.returncode != 0
     assert "make setup-blis" in response.stderr
+
+
+def test_make_report_and_json_for_the_same_ten_requests(tmp_path):
+    target = tmp_path / "ten"
+
+    def make(*args):
+        return subprocess.check_output(["make", "-s", *args], cwd=ROOT, text=True)
+
+    text = make("baseline", f'ARGS=--requests 10 --out "{target}"')
+    assert text == (target / "report.md").read_text()
+    assert text == make("report", f"RUN={target}", "KVCUE_BLIS=/missing")
+    assert "10/10 requests completed" in text
+    assert "3/10 completed requests reused KV (30.00%)" in text
+    assert "768   26.14%" in text
+    assert "56.869 ms" in text and "83.021 ms" in text
+    assert "p95 and p99 both select the slowest request" in text
+    assert "Requests in arrival order" in text
+    data = make("baseline", "FORMAT=json", "ARGS=--requests 10")
+    assert json.loads(data) == json.loads((target / "summary.json").read_text())
+    compared = make("report", f"RUN={target}", f"COMPARE={target}")
+    assert "Same trace" in compared and "+0.000 ms" in compared

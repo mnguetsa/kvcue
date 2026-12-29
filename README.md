@@ -25,11 +25,25 @@ runtime packages, GPU, model weights, or network services.
 
 ```sh
 make setup-blis
-make baseline
+make baseline ARGS="--requests 10"
 make baseline ARGS="--seed 42 --out runs/example"
 make baseline ARGS="--trace runs/example/trace.json --out runs/replay"
 cmp runs/example/results.jsonl runs/replay/results.jsonl
 ```
+
+The [experiment report](docs/runbook.md#read-the-report) shows wait times,
+worker load, cache reuse and possible cross-worker misses. Saved runs include
+`report.md` and the original JSON files. Use `make baseline FORMAT=json`
+for JSON on stdout.
+
+```sh
+make report RUN=runs/example
+make report RUN=runs/example COMPARE=runs/replay
+```
+
+These commands read saved results without starting BLIS. Comparisons require
+the same input trace. The [runbook](docs/runbook.md#5-halve-the-cache-budget)
+shows how to change the KV budget and compare the resulting latencies.
 
 Run `make check` for formatting, lint, and tests, or `make test-core` to test
 without BLIS. These use uv and the committed Python lockfile. If uv is
@@ -44,6 +58,7 @@ missing, run `python3 -m venv .venv` then `.venv/bin/python -m pip install uv`.
 | [Contracts](src/kvcue/contracts.py) | Requests, results, and the backend interface |
 | [Adapters](src/kvcue/adapters/) | How an external tool executes the trace |
 | [Experiments](src/kvcue/experiments/) | Traffic generation, replay, validation, and metrics |
+| [Reports](src/kvcue/experiments/reporting.py) | Terminal charts, Markdown output and comparisons |
 | [Tests](tests/) | Unit checks and end-to-end replay |
 
 See the [architecture guide](docs/architecture.md) for how to add or remove a

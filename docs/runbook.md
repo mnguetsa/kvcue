@@ -53,10 +53,32 @@ export KVCUE_BLIS="/absolute/path/to/blis"
 make baseline ARGS="--requests 10"
 ```
 
-Look for `backend.workers` equal to 2, `metrics.completed` equal to 10 and
-`metrics.reused_external_tokens` equal to 0. Without `--out`, KVCue prints
-the summary and removes the temporary run files. Use this small run to
-check the setup. Use the larger run below for comparisons.
+Look for two workers, 10/10 requests completed and zero external tokens.
+Without `--out`, KVCue prints the report and removes the temporary files.
+
+### Read the report
+
+Start with the completion count. A slow request that timed out drops out
+of the latency and token calculations. The outcome counts keep it visible.
+
+| Section | How to read the 10-request example |
+| --- | --- |
+| Setup | Each of two simulated workers has 203 blocks of 16 token slots. The 128 MiB KV budget applies per simulated device |
+| Time to first token | Rank 5 of 10 gives a p50 of 56.869 ms. Both p95 and p99 select rank 10, the longest wait (83.021 ms). Ten requests are too few to characterize the tail |
+| Completed requests by worker | The two workers completed 4 and 6 requests. The router considers current load, so the final split can be uneven |
+| KV cache reuse | 3 of 10 completed requests had a hit (30%). Those hits reused 768 of 2,938 prompt tokens (26.14%). The two percentages have different denominators |
+| Repeated prefixes | All three repeated prefixes saw reuse. No request in this run qualifies as a possible cross-worker miss |
+| Requests in arrival order | For runs of up to 10 requests, match the group and worker columns to see where a prefix recurs. Local and external counts are reused tokens |
+
+A **possible cross-worker miss** is a completed request with zero local
+and external reuse when a different worker had already finished a request
+with the same nonempty prefix group by the time this one arrived. Each miss
+counts once. Check the example IDs against `results.jsonl` and `trace.json`.
+The trace cannot establish whether the other worker still had the blocks
+or whether rerouting would have reduced the wait.
+
+For scripts, `make baseline FORMAT=json ARGS="--requests 10"` prints the
+original JSON summary. Both formats save the same files with `--out`.
 
 ### What runs behind the command
 
@@ -76,6 +98,8 @@ check the setup. Use the larger run below for comparisons.
    arrival times, token counts and timings. The
    [metrics code](../src/kvcue/experiments/metrics.py) counts outcomes
    and calculates latency percentiles over completed requests.
+6. The [report](../src/kvcue/experiments/reporting.py) joins the request
+   rows with their prefix groups and displays the timings in milliseconds.
 
 ## 3. Save a baseline and inspect a cache hit
 
@@ -87,6 +111,7 @@ mkdir -p runs
 lab=$(mktemp -d runs/walkthrough.XXXXXX)
 echo "$lab"
 make baseline ARGS="--seed 42 --requests 1000 --out $lab/base"
+make report RUN="$lab/base"
 head -n 26 "$lab/base/trace.json"
 head -n 3 "$lab/base/results.jsonl"
 ```
@@ -106,6 +131,7 @@ No client has sent a prefetch hint.
 
 | File inside `$lab/base/` | What to look for |
 | --- | --- |
+| `report.md` | Readable summary with charts. Open in a Markdown preview or read in a terminal |
 | `trace.json` | Portable input for replay, including the seed and arrival times |
 | `results.jsonl` | One JSON record per request with worker, status, cache hits and timing |
 | `summary.json` | Simulator version, resources, outcome counts and latency percentiles |
@@ -144,23 +170,16 @@ grep kv_cache_memory_bytes "$lab/small-config/scenario.yaml"
 make baseline ARGS="--trace $lab/base/trace.json --config $lab/small-config --out $lab/small"
 ```
 
-Compare the two summaries with Python’s standard library.
+Compare the two saved runs and optionally save the comparison as Markdown.
 
 ```sh
-python3 - "$lab" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-for name in ("base", "small"):
-    report = json.loads((Path(sys.argv[1]) / name / "summary.json").read_text())
-    backend, metrics = report["backend"], report["metrics"]
-    p95 = metrics["ttft_us"]["p95"]
-    print(name, metrics["outcomes"], backend["kv_blocks_per_worker"], "blocks/worker,",
-          metrics["reused_local_tokens"], "local tokens reused,",
-          f"p95 {p95 / 1000:.3f} ms" if p95 is not None else "no completed requests")
-PY
+make report RUN="$lab/base" COMPARE="$lab/small" | tee "$lab/comparison.md"
 ```
+
+Each change is the comparison value minus the reference value. The latency
+bars share one scale. A positive change means a longer wait. KVCue verifies
+that both input traces match, including the seed. Check the saved YAML files
+to confirm which settings changed.
 
 Check **outcomes first**. Both reference runs completed all 1,000 requests.
 With the smaller cache, usable blocks per worker fell from 203 to 101,
@@ -181,7 +200,13 @@ Git ignores `runs/` and `.tools/`.
 ## Command reference
 
 Run `make baseline ARGS="--help"` to see all flags. You can also invoke
-Python directly, for example `PYTHONPATH=src python3 -m kvcue.cli --requests 10`.
+Python directly with `PYTHONPATH=src python3 -m kvcue.cli --requests 10 --format text`.
+The Python CLI defaults to JSON for existing scripts. Make defaults to text.
+
+Use `make report RUN=path/to/run` to read a saved run without BLIS, including
+older runs with no `report.md`. This validates `trace.json`, `results.jsonl`
+and `summary.json` in memory and leaves the directory unchanged. Add
+`COMPARE=path/to/other` to compare two runs on the same workload.
 
 | Option | Use |
 | --- | --- |
@@ -191,6 +216,7 @@ Python directly, for example `PYTHONPATH=src python3 -m kvcue.cli --requests 10`
 | `--config` | Directory with both YAML files. Default is `configs/blis/` |
 | `--blis` | Override `KVCUE_BLIS` and the default `.tools/blis` path |
 | `--out` | Write to a new directory. Its parent may already exist |
+| `--format` | Choose `text` or `json` for terminal output |
 
 ## Test changes
 
@@ -220,4 +246,6 @@ may download development dependencies.
 | `expected KVCue trace version 1` | Pass the top-level `trace.json` to `--trace`. The files under `raw/` use BLIS formats |
 | BLIS replay failed | Run with `--out`, read `raw/blis.log` and check both YAML files. A partial directory can help explain the failure |
 | Replay differs | Compare `trace.json`, both saved YAML files, `backend.workers` and `raw/version.json` before comparing timings |
+| `different traces` | Rerun the comparison scenario with `--trace` pointing to the reference run’s `trace.json` |
+| `summary does not match` | Check that the summary, trace and request rows came from the same complete run |
 | `No module named kvcue` | Run Make from the repository root or include `PYTHONPATH=src` when calling Python directly |

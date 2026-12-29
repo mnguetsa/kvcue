@@ -1,9 +1,9 @@
 """Run KVCue's local-cache baseline or replay a saved workload."""
 
 import argparse
-import json
 import os
 import subprocess
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -31,8 +31,12 @@ def main() -> None:
     parser.add_argument("--trace", type=Path, help="replay an existing trace.json")
     parser.add_argument("--workers", type=int, default=2, help="simulated replicas (default 2)")
     parser.add_argument(
-        "--out", type=Path, help="save files in a new directory (default print summary only)"
+        "--format",
+        choices=("text", "json"),
+        default="json",
+        help="print a readable report or the protocol summary (default JSON for Python)",
     )
+    parser.add_argument("--out", type=Path, help="save report.md and run files in a new directory")
     args = parser.parse_args()
     if args.trace and (args.seed is not None or args.requests is not None):
         parser.error("--trace cannot be combined with --seed or --requests")
@@ -45,12 +49,11 @@ def main() -> None:
                 1000 if args.requests is None else args.requests,
             )
         backend = BlisBackend(args.blis, args.config, args.workers)
-        if args.out:
-            report = run(trace, backend, args.out)
-        else:
-            with TemporaryDirectory() as temp:
-                report = run(trace, backend, Path(temp) / "run")
-        print(json.dumps(report, indent=2))
+        with ExitStack() as stack:
+            out = args.out or Path(stack.enter_context(TemporaryDirectory())) / "run"
+            run(trace, backend, out)
+            output = "summary.json" if args.format == "json" else "report.md"
+            print((out / output).read_text(encoding="utf-8"), end="")
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.error(str(exc))
 

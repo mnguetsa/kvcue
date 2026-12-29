@@ -6,6 +6,7 @@ from pathlib import Path
 
 from kvcue.contracts import Backend, Result, Trace
 from kvcue.experiments.metrics import summarize
+from kvcue.experiments.reporting import Report
 from kvcue.experiments.workload import save_trace
 
 
@@ -48,4 +49,5 @@ def run(trace: Trace, backend: Backend, out: Path) -> dict:
         for row in rows:
             print(json.dumps(asdict(row)), file=stream)
     (out / "summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    (out / "report.md").write_text(Report(trace, rows, report).render(), encoding="utf-8")
     return report

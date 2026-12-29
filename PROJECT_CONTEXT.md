@@ -406,6 +406,7 @@ Suggested engineering defaults:
 - [x] Run a deterministic local-cache baseline with two workers and verify sensitivity to KV capacity.
 - [ ] Build repeatable workload driver with prefix trees, hint timing/abandonment and open-loop arrivals.
 - [x] Save the input trace, native simulator files, normalized request rows and summary for replay.
+- [x] Display [human-readable reports](docs/runbook.md#read-the-report) and compare saved runs on the same trace. Possible cross-worker misses are inferred from request history. Cache residency remains unverified.
 - [ ] Implement shared external cache and metadata directory; model or enforce transfer constraints and real capacity.
 - [ ] Expose stable gateway inference/prefetch endpoints; implement hint lifecycle, fallback, quotas and deduplication.
 - [ ] Implement cache-aware routing and bounded prefetch scheduling, with tests.

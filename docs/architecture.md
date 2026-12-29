@@ -28,11 +28,13 @@ Verify this seam before comparing hint policies.
 ```text
 src/kvcue/
   cli.py                 Select the backend and parse arguments
+  report.py              Validate and display saved runs without a simulator
   contracts.py           Request, Trace, Result, Measurement, Backend
   experiments/
     workload.py          Generate or reload a versioned trace
     runner.py            Execute, validate and save a run
     metrics.py           Aggregate comparable outcomes
+    reporting.py         Render terminal and Markdown reports and comparisons
   adapters/
     blis.py              Translate trace formats and invoke the binary
 configs/blis/            Versioned scenario and routing configuration

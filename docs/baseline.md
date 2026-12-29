@@ -30,7 +30,8 @@ cmp runs/local/results.jsonl runs/repeat/results.jsonl
 ```
 
 Each saved run contains a portable workload in `trace.json`, per-request rows
-in `results.jsonl`, and `summary.json`. The `raw/` folder holds the executed
+in `results.jsonl`, `summary.json` and a [readable report](runbook.md#read-the-report)
+in `report.md`. The `raw/` folder holds the executed
 configuration, BLIS version, native v4 trace, logs, and result. Keep the raw
 files with the experiment. Git ignores `runs/` and `.tools/`.
 
