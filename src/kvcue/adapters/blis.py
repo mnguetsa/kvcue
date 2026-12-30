@@ -8,7 +8,9 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from kvcue.adapters.blis_routing import POLICIES, Routing, explain_routes
 from kvcue.adapters.blis_storage import BRIDGE, SharedConfig, StorageBridge
+from kvcue.adapters.blis_transfer import TRANSFER_VERSION, TransferBridge
 from kvcue.contracts import Measurement, Result, Trace
 from kvcue.gateway.observations import ReadStats, observe
 from kvcue.gateway.signals import Gateway, Warmup, replay
@@ -155,9 +157,22 @@ class BlisBackend:
     shared: SharedConfig | None = None
     registry_overlay: Path | None = None
     prefetch: bool = False
+    routing: Routing = Routing()
+    preparation: str = "warmup"
+    expected_lead_ms: int = 100
+
+    def __post_init__(self):
+        if self.preparation not in ("warmup", "transfer", "adaptive"):
+            raise ValueError("unknown preparation mode")
+        if self.preparation != "warmup" and not (self.prefetch and self.shared):
+            raise ValueError("direct transfers require --shared and --prefetch")
+        if self.expected_lead_ms < 0:
+            raise ValueError("expected lead time must be nonnegative")
 
     def run(self, trace: Trace, directory: Path) -> Measurement:
         if not self.binary.is_file():
+            if self.preparation != "warmup":
+                raise ValueError("Transfer BLIS missing. Run 'make setup-transfer'.")
             if self.shared:
                 raise ValueError(
                     "Shared BLIS missing. Run 'make setup-shared' or set KVCUE_BLIS_SHARED."
@@ -174,7 +189,10 @@ class BlisBackend:
         for filename in ("scenario.yaml", "load-only.yaml"):
             shutil.copyfile(self.config / filename, directory / filename)
         gateway = replay(trace) if self.prefetch else None
-        jobs = gateway.warmups(len(trace.requests)) if gateway else {}
+        jobs = (
+            gateway.warmups(len(trace.requests)) if gateway and self.preparation == "warmup" else {}
+        )
+        transfer_end = 0
         bridge = None
         if self.shared:
             marker = subprocess.check_output(
@@ -190,10 +208,36 @@ class BlisBackend:
             if trace.hints or any(r.client_id != "chat" for r in trace.requests):
                 clients = {f"request_{i}": r.client_id for i, r in enumerate(trace.requests)}
                 clients.update({f"request_{i}": j.request.client_id for i, j in jobs.items()})
-            bridge = StorageBridge(self.shared, clients)
+            if gateway and self.preparation != "warmup":
+                marker = subprocess.check_output(
+                    [binary, "version", "--json"],
+                    env={**os.environ, "KVCUE_TRANSFER_INFO": "1"},
+                    text=True,
+                    timeout=30,
+                )
+                if marker.strip() != TRANSFER_VERSION:
+                    raise ValueError("BLIS lacks direct KV transfers. Run 'make setup-transfer'.")
+                bridge = TransferBridge(
+                    self.shared,
+                    clients,
+                    gateway,
+                    self.preparation,
+                    POLICIES[self.routing.name],
+                    self.expected_lead_ms,
+                )
+                transfer_end = bridge.prepare(directory)
+            else:
+                bridge = StorageBridge(self.shared, clients)
+        scenario = self.routing.prepare(
+            self.config, directory, "shared.yaml" if bridge else "scenario.yaml"
+        )
         encode_trace(trace, directory, shared=bridge is not None, jobs=jobs)
         last_arrival = max(
-            [trace.requests[-1].arrival_us, *(j.request.arrival_us for j in jobs.values())]
+            [
+                trace.requests[-1].arrival_us,
+                transfer_end,
+                *(j.request.arrival_us for j in jobs.values()),
+            ]
         )
         # Allow the last arrival its full deadline and extra time to drain.
         command = [
@@ -202,7 +246,7 @@ class BlisBackend:
             "--scenarios",
             ".",
             "--scenario",
-            "shared.yaml" if bridge else "scenario.yaml",
+            scenario,
             "--trace-header",
             "trace.yaml",
             "--trace-data",
@@ -213,6 +257,7 @@ class BlisBackend:
             str(self.workers),
             "--horizon",
             str(last_arrival + 120_000_000),
+            *self.routing.flags(),
         ]
         if self.registry_overlay:
             shutil.copytree(self.registry_overlay, directory / "overlay")
@@ -231,13 +276,18 @@ class BlisBackend:
         try:
             data = json.loads(result.read_text())
             measurement = decode_result(data, version, self.workers)
+            measurement.metadata["routing"] = self.routing.summary(scenario)
+            if self.routing.explain:
+                explain_routes(directory, self.routing, measurement.rows, len(trace.requests))
             if self.registry_overlay:
                 measurement.metadata["registry_overlay"] = self.registry_overlay.name
             if bridge:
                 measurement.metadata["shared"] = bridge.summary(
                     data, {f"request_{i}" for i in jobs}
                 )
-            if gateway:
+            if isinstance(bridge, TransferBridge):
+                measurement.metadata["prefetch"] = bridge.finish(trace, measurement.rows, directory)
+            elif gateway:
                 return _separate_work(trace, gateway, jobs, measurement, bridge, data, directory)
             return measurement
         except (KeyError, TypeError) as exc:

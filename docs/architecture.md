@@ -34,9 +34,13 @@ See the [protocol](shared-cache.md) for the sizing checks and limitations.
 flowchart LR
     A[Client alpha] -->|hint and demand| G[Python gateway]
     B[Client beta] -->|hint and demand| G
-    G -->|bounded warm-ups and original demand| R[BLIS load-based router]
+    G -->|demand and optional warm-ups| R[Embedded llm-d router]
+    G -->|direct mode| P[Python transfer admission]
+    P -->|approved read| S
     R --> W0[Worker 0 with local KV]
     R --> W1[Worker 1 with local KV]
+    W0 -.->|KV events and load| R
+    W1 -.->|KV events and load| R
     W0 <-->|publish and retrieve| S[Bounded shared KV]
     W1 <-->|publish and retrieve| S
     S --> L[Publisher and transfer log]
@@ -53,10 +57,44 @@ The trace supplies trusted synthetic identities and a server-owned allowlist.
 The gateway resolves a reference to a prior request, admits limited speculative
 work and schedules it before the prompt. The simulator still chooses a worker
 for every request. Its [replay interface](https://github.com/inference-sim/inference-sim/blob/v0.26.3/sim/workload/replay.go#L34-L99)
-accepts requests and deadlines. We use a one-token warm-up because that
+accepts requests and deadlines. The original study uses a one-token warm-up because that
 interface exposes no standalone client KV copy. Stable demand IDs preserve
 the simulator's [per-request token streams](https://github.com/inference-sim/inference-sim/blob/v0.26.3/sim/workload/streams.go#L84-L89).
 No future worker assignment or timing result informs admission.
+
+## Decision 004 · Score workers on the simulator clock
+
+Python selects the [weights](../src/kvcue/adapters/blis_routing.py) and
+renders the [endpoint picker](../configs/blis/prefix-routing.yaml.in)
+with the scenario's model and block size. The embedded llm-d router scores
+eligible workers at each arrival. It updates its local prefix index from
+engine KV events. The shared store handles reads after placement. Each
+worker still checks which blocks it can actually reuse.
+
+The same policy runs for warm-ups and demand. A worker can gain or lose KV
+or become busy in between, so a warm-up never binds a later request. The
+[routing study](routing.md) changes the policy independently of gateway
+admission and storage. Its `load-queue` control keeps the prefix index enabled
+with zero weight. The original load-only configuration remains the default.
+
+## Decision 005 · Run dedicated reads through the BLIS link simulator
+
+The optional [transfer extension](../scripts/blis/transfer.patch) adds a
+cluster event for each dispatch. It derives full block keys from the
+authorized source prefix, snapshots the workers and asks Python to choose
+a destination. Python checks the [bounded directory](../src/kvcue/cache/shared.py)
+and applies the [admission policy](../src/kvcue/gateway/admission.py).
+
+BLIS prices approved reads using the same storage link as demand. At
+completion, Python validates the files again. The worker checks capacity
+and prefix dependencies, allocates from its native KV block pool and
+publishes cache events to the router. Demand arrives independently and
+performs its usual lookup. Only actual inference reaches the engine's
+request queue in direct mode.
+
+The [transfer study](transfers.md) compares this path with the original
+one-token warm-up and with hints disabled. All four arms can run on the
+same extended executable. The two older executables remain unchanged.
 
 ## How to change the system
 
@@ -67,6 +105,7 @@ src/kvcue/
   contracts.py           Request, Hint, Trace, Result, Measurement, Backend
   gateway/
     signals.py           Client-scoped admission, cancellation and replay
+    admission.py         Choose a direct target and decide whether to read
     observations.py      Reconcile preparation, demand and worker backlog
   experiments/
     workload.py          Generate or reload a versioned trace
@@ -75,13 +114,15 @@ src/kvcue/
     reporting.py         Render terminal and Markdown reports and comparisons
   adapters/
     blis.py              Translate trace formats and invoke the binary
+    blis_routing.py      Select worker scoring rules and verify decision logs
     blis_storage.py      Apply the B configuration and handle storage callbacks
+    blis_transfer.py     Connect hint events, storage lookups and direct reads
   cache/
     shared.py            In-memory KV directory and bounded LRU storage
 configs/blis/            Versioned scenario and routing configuration
 configs/diagnostics/     Sensitivity controls for the pinned simulator
 configs/traces/          Small controlled experiments
-scripts/                 Tool setup, TTFT diagnosis and client hint experiments
+scripts/                 Tool setup, simulator patches, studies and diagnostics
 tests/unit/              Workload, validation, metrics and translation
 tests/integration/       Real executable, replay and capacity checks
 ```
@@ -100,7 +141,6 @@ A change in measurement semantics needs a new protocol version.
 
 | Milestone | Where the change belongs | What to verify |
 | --- | --- | --- |
-| 4 · Routing | Add policy configs or Python `policies/` for custom decisions | Separate locality from queue pressure and prefetch effects |
 | 5 · Experiments | Extend `experiments/` with sweeps and analysis | Matched traces, resource budgets and uncertainty |
 | 6 · Tensor validation | Add a separate CPU validation adapter and optional dependencies | Restored model output matches the reference within tolerance |
 | 7 · Serving | Add a live serving adapter, with vLLM and LMCache as candidates | Distinguish observed wall time from simulated time |

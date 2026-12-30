@@ -1,4 +1,4 @@
-"""Build either the pinned baseline or the separate BLIS storage integration."""
+"""Build pinned BLIS for local inference, shared storage or direct transfers."""
 
 import argparse
 import json
@@ -10,12 +10,13 @@ from tempfile import TemporaryDirectory
 
 from kvcue.adapters.blis import REVISION
 from kvcue.adapters.blis_storage import BRIDGE
+from kvcue.adapters.blis_transfer import TRANSFER_VERSION
 
 URL = "https://github.com/inference-sim/inference-sim.git"
 TAG = "v0.26.3"
 
 
-def verify(path: Path, shared: bool) -> None:
+def verify(path: Path, shared: bool, transfer: bool = False) -> None:
     version = json.loads(subprocess.check_output([path, "version", "--json"]))["inference_sim"]
     if REVISION not in version:
         raise SystemExit(f"BLIS at {path} is {version}. Expected {TAG} at {REVISION}.")
@@ -25,18 +26,30 @@ def verify(path: Path, shared: bool) -> None:
         )
         if info.strip() != BRIDGE:
             raise SystemExit(f"{path} lacks the KVCue storage bridge.")
-    print(f"Verified BLIS {version}" + (f" with {BRIDGE}" if shared else ""))
+    if transfer:
+        info = subprocess.check_output(
+            [path, "version", "--json"], env={**os.environ, "KVCUE_TRANSFER_INFO": "1"}, text=True
+        )
+        if info.strip() != TRANSFER_VERSION:
+            raise SystemExit(f"{path} lacks the KVCue direct transfer extension.")
+    print(
+        f"Verified BLIS {version}"
+        + (f" with {BRIDGE}" if shared else "")
+        + (f" and {TRANSFER_VERSION}" if transfer else "")
+    )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shared", action="store_true", help="build the variant B storage bridge")
-    shared = parser.parse_args().shared
+    parser.add_argument("--transfer", action="store_true", help="build direct KV transfers")
+    args = parser.parse_args()
+    shared = args.shared or args.transfer
     tools = Path(".tools").resolve()
     tools.mkdir(exist_ok=True)
-    target = tools / ("blis-shared" if shared else "blis")
+    target = tools / ("blis-transfer" if args.transfer else "blis-shared" if shared else "blis")
     if target.exists():
-        verify(target, shared)
+        verify(target, shared, args.transfer)
         return
     go = shutil.which(os.environ.get("GO", "go"))
     if not go:
@@ -51,12 +64,16 @@ def main() -> None:
         if shared:
             patch = Path(__file__).resolve().parent / "blis" / "storage.patch"
             subprocess.run(["git", "apply", patch], cwd=source, check=True)
+            if args.transfer:
+                subprocess.run(
+                    ["git", "apply", patch.with_name("transfer.patch")], cwd=source, check=True
+                )
         subprocess.run(
             [go, "build", "-mod=readonly", "-trimpath", "-p", "4", "-o", binary, "."],
             cwd=source,
             check=True,
         )
-        verify(binary, shared)
+        verify(binary, shared, args.transfer)
         binary.replace(target)
 
 

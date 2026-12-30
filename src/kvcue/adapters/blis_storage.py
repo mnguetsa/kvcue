@@ -136,13 +136,17 @@ class StorageBridge:
         parent, child = socket.socketpair()
         with parent, child, (directory / "storage.jsonl").open("w", encoding="utf-8") as events:
             fd = child.fileno()
+            env = {**os.environ, "KVCUE_STORAGE_FD": str(fd)}
+            env.pop("KVCUE_TRANSFERS", None)
+            if (directory / "transfers.json").is_file():
+                env["KVCUE_TRANSFERS"] = "transfers.json"
             with subprocess.Popen(
                 command,
                 cwd=directory,
                 stdout=output,
                 stderr=errors,
                 pass_fds=(fd,),
-                env={**os.environ, "KVCUE_STORAGE_FD": str(fd)},
+                env=env,
             ) as process:
                 child.close()
                 try:

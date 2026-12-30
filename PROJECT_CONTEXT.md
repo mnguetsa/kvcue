@@ -1,10 +1,10 @@
 # KVCue research plan
 
-**Last updated** 2026-12-29
+**Last updated** 2026-12-30
 
 KVCue is an independent systems research project. The first milestone is a GPU-free simulation.
 
-This document describes research objectives, constraints, and proposed experiments. Variants [A](docs/baseline.md), [B](docs/shared-cache.md), [C and B with client hints](docs/client-hints.md) run on CPU with BLIS. Hardware measurements are pending.
+This document describes research objectives, constraints, and proposed experiments. Variants [A](docs/baseline.md), [B](docs/shared-cache.md), [C and B with client hints](docs/client-hints.md), [D1 and routing controls](docs/routing.md) and [D2–D3](docs/transfers.md) run on CPU with BLIS. Hardware measurements are pending.
 
 ## 1. Research question and objectives
 
@@ -211,9 +211,10 @@ Suggested keys use a versioned hash of namespace, model/execution compatibility 
 
 | Topic | Technology or approach | Status |
 | --- | --- | --- |
-| Gateway and control plane | Python | Confirmed for milestone 3. The gateway can share data models and test fixtures with the planned Python simulator adapters and workload tools. |
-| Simulator | BLIS v0.26.3 | Pinned release for A and a separate build with storage callbacks for B. See the [decision and alternatives](docs/architecture.md). |
-| Worker model | BLIS vLLM model with local KV blocks | B adds host staging and a Python directory for one bounded shared filesystem. Client hints use separately measured one-token warm-ups. |
+| Gateway and control plane | Python | The simulated gateway shares data models and test fixtures with the simulator adapter and workload tools. |
+| Simulator | BLIS v0.26.3 | Pinned release for local experiments and a separate build with storage callbacks for shared experiments. See the [decision and alternatives](docs/architecture.md). |
+| Worker selection | Embedded llm-d router | Python selects a [policy](docs/routing.md). The simulator scores workers using current load, sampled queue depth and local block events. |
+| Worker model | BLIS vLLM model with local KV blocks | B adds host staging and a Python directory for one bounded shared filesystem. Client hints use either one-token warm-ups or dedicated reads into the worker pool. |
 | CPU functional model | Qwen3-0.6B using Python, PyTorch and Transformers | Candidate; verify availability, model revision, cache APIs and memory footprint |
 | Real serving engine | vLLM with an OpenAI-compatible API and cache integration | Candidate for validation |
 | GPU model | Qwen3-4B-Instruct-2507 | Candidate |
@@ -228,11 +229,13 @@ Suggested keys use a versioned hash of namespace, model/execution compatibility 
 
 Do not assume Redis is the preferred bulk-tensor store just because it is a directory candidate. Do not integrate both LMCache and Mooncake initially; choose one if and when real integration is needed. Confirm supported connector features against the actual installed versions before coding or making novelty claims.
 
-## 8. Routing, prefetching and memory policies (proposed)
+## 8. Routing, prefetching and memory policies
 
 ### Baseline routing and cache-aware routing
 
-The baseline balances active requests through the embedded llm-d router. Compare it with local-prefix-aware routing in a later experiment. For worker w, a possible objective is:
+**Implemented in simulation.** The baseline balances active requests through the embedded llm-d router. The [milestone 4 policy](docs/routing.md) weights active requests, sampled queue depth and local prefix coverage at 3, 1 and 2. BLIS delivers KV block events to the router. Warm-ups and demand are scored independently. The [gateway](docs/client-hints.md#replay-contract) limits speculative work, and the worker can still retrieve or recompute missing blocks after placement.
+
+**Proposed extension.** Estimate per-worker TTFT in time units to incorporate storage contention and the cost of missing blocks. One candidate objective is
 
 ```text
 estimated_TTFT(w) =
@@ -247,7 +250,9 @@ Avoid counting recomputed prefill twice: model each missing segment as either re
 
 ### Prefetch policies
 
-Compare no prefetch to simple eager prefetch, then add a bounded, resource-aware admission strategy. Candidate inputs: probability of request arrival, expected lead time, valid available prefix bytes, estimated fetch versus recompute, target memory, demand traffic, outstanding requests, cache pressure and deadline.
+**Implemented in simulation.** The [direct transfer study](docs/transfers.md) compares no hints, one-token warm-ups, bounded transfers and adaptive admission. Direct transfers recheck block availability and capacity before installation. The Python policy uses live snapshots and a configured lead estimate. The simulator still routes each final prompt independently.
+
+**Future work.** Evaluate signal reliability, per-client arrival predictions, fetch versus recompute cost, dynamic release of unused reservations and demand priority on the shared link.
 
 Keep per-worker and global caps on speculative bytes, concurrency, reservations, and outstanding hints. Coalesce identical compatible transfers. Prioritize demand over speculation, allow cancellation/expiry, and protect active request blocks. Use LRU as initial replacement reference; compare speculative-first eviction or priority tiers if measured contention warrants it. Evaluate cache reuse and route imbalance independently of prefetch effects.
 
@@ -271,13 +276,15 @@ Keep per-worker and global caps on speculative bytes, concurrency, reservations,
 | A | Local KV caching on each worker; no shared storage, no proactive prefetch; ordinary load balancing | Realistic reference, including natural local prefix reuse |
 | B | Local + shared external cache, on-demand retrieval; ordinary load balancing | Incremental benefit/cost of external cache reuse |
 | C | Local-only prefetch/warming or session-affinity preparation without external shared storage | Whether early client signaling/local placement alone helps |
-| D | Shared external cache + client-driven prefetch + cache-aware routing | Full proposed system |
+| D1 | Shared cache + synthetic warm-up + cache-aware routing | Original D, including speculative computation |
+| D2 | Shared cache + dedicated KV read + cache-aware routing | Advance retrieval without speculative inference |
+| D3 | D2 + adaptive transfer admission | Incremental effect of the admission rules |
 
-C currently prepares a known prefix through the ordinary router with shared retrieval disabled. The B + hints control runs the same preparation with shared retrieval enabled. Both measure extra computation separately and keep the final routing decision independent. D remains planned.
+C prepares a known prefix through the ordinary router with shared retrieval disabled. The B + hints control runs the same preparation with shared retrieval enabled. D1 adds cache-aware routing. Each warm-up uses a synthetic one-token generation that competes for resources. D2 and D3 compete for link bandwidth and KV capacity without generating tokens.
 
 ### Additional ablations for attribution
 
-The four original configurations are informative, but D changes multiple factors. Add:
+The [routing study](docs/routing.md) includes the first three comparisons below. It also sets the prefix weight to zero in a separate control to isolate queue scoring.
 
 - B + cache-aware routing (no prefetch), isolating routing vs B.
 - B + client-driven prefetch (ordinary routing, with target semantics explicitly defined), isolating prefetch vs B.
@@ -417,7 +424,8 @@ Suggested engineering defaults:
 - [x] Simulate bounded shared KV storage, directory lookups and timed transfers. Verify cross-worker reads, stale entries and fallback on rejected or invalid data. [Protocol and limits](docs/shared-cache.md)
 - [x] Demonstrate [cross-client reuse and retrieval away from a busy worker](docs/client-hints.md) and measure signal costs under sustained load.
 - [ ] Expose authenticated HTTP endpoints for live inference and prefetch.
-- [ ] Implement cache-aware routing and bounded prefetch scheduling, with tests.
+- [x] Implement [cache-aware routing](docs/routing.md) and bounded hint scheduling. Test deterministic placement, missing KV events, private prefixes, competing clients and busy workers.
+- [x] Implement [direct and adaptive transfers](docs/transfers.md). Verify real simulated block installation, link contention, authorization, expiry, cancellation and demand fallback against matched controls.
 - [ ] Run baseline/ablations and workload sweeps; analyze tail latency, redundant work, goodput and network/cache costs.
 - [ ] Validate compatible KV serialization, transfer and resumed inference with a small CPU model.
 - [ ] Review related research and technical implementations; document novelty/limitations without unverified claims.
@@ -432,6 +440,8 @@ Suggested engineering defaults:
 | 2 — Shared cache | Capacity-bounded external cache, directory, transfer model, demand retrieval | Cross-worker prefix reuse demonstrated; fallback and integrity tests pass |
 | 3 — Client signal | Python gateway with asynchronous prefetch, hint admission, expiry, and cancellation | An early hint improves readiness in a controlled test. Inference still works when hints are missing, late, or cancelled. |
 | 4 — Cache-aware routing | Locality/queue-aware policy, resource caps, policy switches | Deterministic routing tests and independent feature ablations |
+| 4.1 — Direct reads | Asynchronous shared KV transfer without inference | Actual worker cache reuse, bounded storage and shared-link timing |
+| 4.2 — Adaptive admission | Online Python decision policy with per-hint diagnostics | Matched comparison including rejected and competing hints |
 | 5 — Research experiments | Baselines A–D plus attribution runs; parameter sweeps, raw data, plots and cost sensitivity | Reproducible conclusions, uncertainty and negative cases documented |
 | 6 — CPU validation | Qwen small-model tensor reuse/transport proof of concept | Correct resumed inference or documented compatibility limits; measured serialization/transfer separately |
 | 7 — Optional GPU validation | Pinned model, serving engine, and cache connector | Compare measured performance with simulated predictions |
@@ -448,4 +458,4 @@ Review primary papers/documentation for vLLM/PagedAttention, FlashAttention, LMC
 
 [LLM-Prefetch](https://ieeexplore.ieee.org/abstract/document/11477382) motivates explicit frontend signals. See the [experiment notes](docs/client-hints.md#relationship-to-llm-prefetch) for the published result, its scope and which comparisons KVCue measures independently.
 
-**Next step** — Milestone 4 tests whether routing based on locality and queue pressure can improve on the load-only controls. Compare routing with hints off and on, including several clients competing for the same prefix and cases where the original worker has a backlog.
+**Next step** — Milestone 5 extends the matched controls to A–D3. The [first dedicated read study](docs/transfers.md) found few eligible reads at the default storage budget. Sweep shared capacity, prefix reuse, memory, hint timing and traffic. Measure how often a usable prefix is present, incremental reuse, tail latency, prefill work, goodput, costs and uncertainty.

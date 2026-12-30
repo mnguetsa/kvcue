@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from kvcue.adapters.blis import BlisBackend
+from kvcue.adapters.blis_routing import POLICIES, Routing
 from kvcue.adapters.blis_storage import DEVICES, FAULTS, SharedConfig
 from kvcue.experiments.runner import run
 from kvcue.experiments.workload import generate, generate_clients, load_trace
@@ -24,7 +25,7 @@ def main() -> None:
         "--config",
         type=Path,
         default=Path("configs/blis"),
-        help="directory with scenario.yaml and load-only.yaml (default configs/blis)",
+        help="BLIS scenario and routing configuration (default configs/blis)",
     )
     parser.add_argument("--seed", type=int, help="generator seed (default 42)")
     parser.add_argument("--requests", type=int, help="generated request count (default 1000)")
@@ -40,6 +41,33 @@ def main() -> None:
     )
     parser.add_argument("--out", type=Path, help="save report.md and run files in a new directory")
     parser.add_argument("--prefetch", action="store_true", help="enable client hints in a v2 trace")
+    parser.add_argument(
+        "--preparation",
+        choices=("warmup", "transfer", "adaptive"),
+        help="hint mechanism (default warmup)",
+    )
+    parser.add_argument(
+        "--expected-lead-ms",
+        type=int,
+        help="adaptive estimate of advance notice, independent of actual lead (100 ms)",
+    )
+    parser.add_argument(
+        "--routing",
+        choices=POLICIES,
+        default="load-only",
+        help="llm-d worker selection policy (default load-only)",
+    )
+    parser.add_argument(
+        "--kv-event-delay-us",
+        type=int,
+        default=0,
+        help="delay before the router sees KV changes in microseconds",
+    )
+    parser.add_argument(
+        "--explain-routing",
+        action="store_true",
+        help="save per-worker scores in raw/routing.jsonl (requires --out)",
+    )
     group = parser.add_argument_group("variant B")
     group.add_argument("--shared", action="store_true", help="enable on-demand shared storage")
     group.add_argument("--shared-mib", type=int, help="shared capacity in MiB (default 512)")
@@ -55,6 +83,12 @@ def main() -> None:
         parser.error("--trace cannot be combined with generation options")
     if args.lead_ms is not None and args.clients is None:
         parser.error("--lead-ms requires --clients")
+    if args.explain_routing and not args.out:
+        parser.error("--explain-routing requires --out")
+    if args.preparation and not args.prefetch:
+        parser.error("--preparation requires --prefetch")
+    if args.expected_lead_ms is not None and args.preparation != "adaptive":
+        parser.error("--expected-lead-ms requires --preparation adaptive")
     try:
         if args.trace:
             trace = load_trace(args.trace)
@@ -81,8 +115,17 @@ def main() -> None:
             if shared
             else os.getenv("KVCUE_BLIS", ".tools/blis")
         )
+        if args.preparation in ("transfer", "adaptive"):
+            default = os.getenv("KVCUE_BLIS_TRANSFER", ".tools/blis-transfer")
         backend = BlisBackend(
-            args.blis or Path(default), args.config, args.workers, shared, prefetch=args.prefetch
+            args.blis or Path(default),
+            args.config,
+            args.workers,
+            shared,
+            prefetch=args.prefetch,
+            routing=Routing(args.routing, args.kv_event_delay_us, args.explain_routing),
+            preparation=args.preparation or "warmup",
+            expected_lead_ms=100 if args.expected_lead_ms is None else args.expected_lead_ms,
         )
         with ExitStack() as stack:
             out = args.out or Path(stack.enter_context(TemporaryDirectory())) / "run"

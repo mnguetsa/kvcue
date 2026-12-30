@@ -64,11 +64,29 @@ class Report:
     def prefetch(self) -> dict:
         return self.summary["backend"].get("prefetch", {})
 
+    @property
+    def routing(self) -> dict:
+        return self.summary["backend"].get("routing", {})
+
     def storage_setup(self) -> str:
         s = self.shared
+        policy = self.routing.get("name", "load-only")
         if not s:
+            if policy != "load-only":
+                return "Local KV with client hints" if self.prefetch else "Local KV only"
             return "C · local KV with client hints" if self.prefetch else "A · local KV only"
         label = "B + client hints" if self.prefetch else "B"
+        if policy == "cache-aware":
+            label = "D · KVCue" if self.prefetch else "B + cache-aware routing"
+        elif policy != "load-only":
+            label = "Shared KV with client hints" if self.prefetch else "Shared KV only on demand"
+        if self.prefetch.get("mode"):
+            label = {
+                "transfer": "D2 · direct KV transfer",
+                "adaptive": "D3 · adaptive KV transfer",
+            }[self.prefetch["mode"]]
+            if policy != "cache-aware":
+                label = label.split(" · ", 1)[1]
         fault = f" · fault {s['fault']}" if s["fault"] != "none" else ""
         return (
             f"{label} · {s['host_mib']} MiB host/worker · "
@@ -88,6 +106,10 @@ class Report:
             parts.append(f"{backend['kv_bytes_per_device'] / 2**20:g} MiB KV/device")
         if "registry_overlay" in backend:
             parts.append(f"BLIS overlay {backend['registry_overlay']}")
+        if self.routing:
+            parts.append(f"routing {self.routing['name']}")
+            if self.routing["kv_event_delay_us"]:
+                parts.append(f"KV event delay {_ms(self.routing['kv_event_delay_us'])}")
         return " · ".join(parts)
 
     def render(self) -> str:
@@ -104,6 +126,11 @@ class Report:
             lines += [
                 f"{blocks:,} blocks × {size:,} tokens = {blocks * size:,} KV slots per worker"
             ]
+        if self.routing:
+            weights = self.routing["weights"]
+            lines.append("Routing weights · " + " · ".join(f"{k} {v}" for k, v in weights.items()))
+            if self.routing["explain"]:
+                lines.append("Worker scores and actual placements are in raw/routing.jsonl.")
         lines += [
             "",
             f"{done:,}/{_count(total, 'request')} completed ({_percent(done, total)})"
@@ -120,7 +147,23 @@ class Report:
             lines += ["", "No completed requests. Latency and cache reuse are unavailable."]
         if self.shared:
             lines += self._storage()
-        if self.prefetch:
+        if self.prefetch.get("mode"):
+            p = self.prefetch
+            lines += [
+                "",
+                _heading("Client hints · direct reads"),
+                f"{p['signals']} signals · {p['admitted']} reservations · "
+                f"{p['dispatched']} reads · {p['completed']} installed",
+                "Outcomes   " + "   ".join(f"{k} {v}" for k, v in sorted(p["outcomes"].items())),
+                f"Read {_mib(p['read_bytes'])} · {_mib(p['cross_client_bytes'])} cross-client "
+                f"· {_mib(p['unmatched_read_bytes'])} without a local match",
+                f"Installed {p['installed_tokens']:,} tokens · 0 speculative inference requests",
+                "A match requires installation and full local block reuse on the target worker.",
+                "See raw/hints.jsonl for decisions, candidate workers and transfer times.",
+            ]
+            if p["expected_lead_ms"] is not None:
+                lines.append(f"Admission assumes {p['expected_lead_ms']} ms of notice.")
+        elif self.prefetch:
             p = self.prefetch
             lines += [
                 "",
@@ -341,12 +384,14 @@ def compare(first: Report, second: Report, first_name: str, second_name: str) ->
             x, y = first.shared.get(key, 0), second.shared.get(key, 0)
             rows.append((label, f"{x:,}", f"{y:,}", f"{y - x:+,}"))
     if first.prefetch or second.prefetch:
+        direct = first.prefetch.get("mode") or second.prefetch.get("mode")
+        kind = "Speculative" if direct else "Warm-up"
         for label, key in [
-            ("Warm-ups dispatched", "dispatched"),
-            ("Warm-up prompt tokens computed", "computed_prompt_tokens"),
-            ("Warm-up read bytes", "read_bytes"),
-            ("Warm-up cross-client bytes", "cross_client_bytes"),
-            ("Unmatched warm-up read bytes", "unmatched_read_bytes"),
+            ("Preparations dispatched" if direct else "Warm-ups dispatched", "dispatched"),
+            (f"{kind} prompt tokens computed", "computed_prompt_tokens"),
+            (f"{kind} read bytes", "read_bytes"),
+            (f"{kind} cross-client bytes", "cross_client_bytes"),
+            (f"Unmatched {kind.lower()} read bytes", "unmatched_read_bytes"),
         ]:
             x, y = first.prefetch.get(key, 0), second.prefetch.get(key, 0)
             rows.append((label, f"{x:,}", f"{y:,}", f"{y - x:+,}"))
@@ -364,6 +409,21 @@ def compare(first: Report, second: Report, first_name: str, second_name: str) ->
         rows.append((label, _percent(x, left), _percent(y, right), change))
     lines.append(_table(rows))
     lines += ["", "Rate changes use percentage points (pp)."]
+    if first.routing or second.routing:
+        paired = [
+            (x, y)
+            for x, y in zip(first.rows, second.rows, strict=True)
+            if x.status == y.status == "completed"
+        ]
+        moved = sum(x.worker != y.worker for x, y in paired)
+        lines.append(f"{moved:,}/{len(paired):,} requests completed in both runs changed worker.")
+        if first.prefetch and second.prefetch:
+            for key, label in (
+                ("local_match", "Local matches after preparation"),
+                ("other_worker", "Demand went to a different worker after preparation"),
+            ):
+                before, after = (r.prefetch["outcomes"].get(key, 0) for r in (first, second))
+                lines.append(f"{label} · {before:,} → {after:,}")
     if a["completed"] < a["submitted"] or b["completed"] < b["submitted"]:
         lines += ["", "Some requests did not complete. Check outcomes before comparing latency."]
     lines += ["", _heading("Time to first token · completed requests"), ""]

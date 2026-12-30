@@ -1,9 +1,12 @@
 # KVCue runbook
 
-Use this guide to run **A, B, C and B with hints** on a laptop. Follow a
+Use this guide to run **A–D and the controls** on a laptop. Follow a
 request through two simulated vLLM workers, check replay, halve the local KV
-budget, [test shared storage](#6-test-shared-storage) and
-[send hints from multiple clients](#8-replay-client-hints).
+budget, [test shared storage](#6-test-shared-storage),
+[send hints from multiple clients](#8-replay-client-hints) and
+[compare routing policies](#9-compare-routing-policies). See
+[section 10](#10-test-direct-kv-transfers) for dedicated transfers and
+adaptive admission.
 
 Run the shell commands from the KVCue repository root in the **same terminal**
 (zsh or Bash). If you already have `.tools/blis`, start with the
@@ -340,6 +343,142 @@ and 20 sustained simulations with 100 and 200 ms of notice. Read
 limits](client-hints.md). Each linked run includes its native trace,
 timing, workload and output files.
 
+## 9. Compare routing policies
+
+Use the [storage-enabled executable](#6-test-shared-storage). Start with
+one private prefix on a busy worker. The first run uses cache-aware
+routing alone. The second runs variant D with the same trace and policy.
+
+```sh
+mkdir -p runs
+routes=$(mktemp -d runs/routing.XXXXXX)
+trace=configs/traces/busy-worker.json
+make shared ARGS="--trace $trace --routing cache-aware --explain-routing --out $routes/route"
+make prefetch TRACE="$trace" ARGS="--routing cache-aware --explain-routing --out $routes/both"
+make report RUN="$routes/route" COMPARE="$routes/both"
+tail -n 1 "$routes/route/raw/routing.jsonl"
+tail -n 2 "$routes/both/raw/routing.jsonl"
+```
+
+Find demand ID 25. Without hints, worker 0 has 12 requests in flight and
+holds 16 of 18 prompt blocks. Worker 1 is idle and wins 4.000 to 1.778.
+It retrieves 256 tokens from shared storage. With hints, warm-up ID 26
+arrives before demand and retrieves those tokens. ID 25 then sees a local
+hit. Its TTFT drops from 44.444 to 37.064 ms. The burst's overall p95 stays
+the same. Look at individual requests in small traces.
+
+Each line lists the eligible workers, their normalized scores and the chosen
+worker. The queue value is a score, with 1 for the shortest sampled queue.
+An absent value means no sample. The token counts are the actual outcome.
+Use `--explain-routing` on short runs since the native `raw/blis.log` can
+grow to tens of megabytes for 1,000 requests.
+
+### Change one input at a time
+
+```sh
+trace=configs/traces/multi-client.json
+make shared ARGS="--trace $trace --routing load-queue"
+make shared ARGS="--trace $trace --routing cache-aware"
+make shared ARGS="--trace $trace --routing cache-aware --kv-event-delay-us 700000"
+make prefetch TRACE=configs/traces/hot-prefix.json ARGS="--routing cache-aware"
+```
+
+The first two runs isolate the prefix score. Check that shared reads drop
+from 80 MiB to zero as each client finds the other client's public blocks
+locally. The third delays KV notifications by 700 ms. The blocks still
+exist, but the router cannot see them in time. The fourth tests three clients
+competing for one prefix. See [policy weights and results](routing.md).
+
+### Reproduce the study
+
+```sh
+make routing-study ARGS="--out $routes/quick"
+make routing-study ARGS="--out $routes/five --seeds 42 43 44 45 46 --lead-ms 100 200"
+cat "$routes/five/report.md"
+pair="$routes/five/seed-42-100ms"
+make report RUN="$pair/cache-aware" COMPARE="$pair/cache-aware-hints"
+```
+
+The quick study runs 24 controlled replays with worker scores and six
+sustained runs at seed 42 with 100 ms notice. The full command runs 84
+replays. In each sustained table the change column compares policies at
+the same hint setting. The paired summary below it shows what happens
+when you add hints to cache-aware routing. A negative change means faster
+first tokens. The final command inspects that comparison for one seed.
+
+For a non-default policy, `raw/routed.yaml` and `raw/picker.yaml` are the
+active inputs. The original scenario, picker and template remain alongside
+them. To replay, pass `--config` the saved `raw/` directory, repeat the
+original flags and use a fresh output directory.
+
+```sh
+make prefetch TRACE="$routes/both/trace.json" ARGS="--config $routes/both/raw --routing cache-aware --explain-routing --out $routes/replay"
+cmp "$routes/both/raw/routing.jsonl" "$routes/replay/raw/routing.jsonl"
+cmp "$routes/both/results.jsonl" "$routes/replay/results.jsonl"
+```
+
+## 10. Test direct KV transfers
+
+Build the third executable once with Git and Go 1.27.4 on macOS or Linux.
+If you already have the matching binary, set `KVCUE_BLIS_TRANSFER` to
+its path and skip the build. The new build applies both simulator patches.
+The two earlier binaries stay in place.
+
+```sh
+make setup-transfer
+mkdir -p runs
+copies=$(mktemp -d runs/copies.XXXXXX)
+echo "$copies"
+trace=configs/traces/busy-worker.json
+make prefetch TRACE="$trace" ARGS="--routing cache-aware --preparation transfer --explain-routing --out $copies/direct"
+cat "$copies/direct/raw/hints.jsonl"
+tail -n 1 "$copies/direct/raw/routing.jsonl"
+tail -n 1 "$copies/direct/results.jsonl"
+```
+
+In `hints.jsonl`, the target is worker 1. At `dispatch_us` 401000, worker 0
+has eight running and four waiting requests. Worker 1 needs 16 blocks.
+At `ready_us` 406992 it has installed 256 tokens. Demand ID 25 arrives
+at 601000, reuses all 256 locally and produces its first token 37.064 ms
+later. The native `trace.csv` contains demand only. `transfers.json` holds
+the schedule, `storage.jsonl` records reads and their publishers, and
+`routing.jsonl` shows how llm-d routed demand.
+
+### Try adaptive admission
+
+```sh
+trace=configs/traces/competing-reads.json
+make prefetch TRACE="$trace" ARGS="--routing cache-aware --preparation transfer --out $copies/both"
+make prefetch TRACE="$trace" ARGS="--routing cache-aware --preparation adaptive --out $copies/adaptive"
+make report RUN="$copies/both" COMPARE="$copies/adaptive"
+cat "$copies/adaptive/raw/hints.jsonl"
+```
+
+Two clients request different public prefixes from another client. With
+adaptive admission, look for `link_busy` on the second hint. Its final
+request still runs. Compare the speculative bytes and per-request TTFT.
+To test a pessimistic estimate on this same trace, add
+`--expected-lead-ms 5` to adaptive mode and choose a new output directory.
+The decision becomes `short_lead` when the expected time remaining after
+dispatch cannot cover the copy.
+
+### Run the matched study
+
+```sh
+make transfer-study ARGS="--out $copies/quick"
+make transfer-study ARGS="--out $copies/five --seeds 42 43 44 45 46 --lead-ms 100 200"
+cat "$copies/five/paired.json"
+pair="$copies/five/seed-42-100ms"
+make report RUN="$pair/off" COMPARE="$pair/adaptive"
+```
+
+The quick study runs 20 simulations. The full command runs 56. Both
+produce a linked `report.md` and per-seed p95 changes in microseconds in
+`paired.json`. All four modes run on the transfer binary. For generated
+workloads the study sets the expected notice to the configured lead for
+each scenario. Single CLI runs use a separate 100 ms estimate by default.
+See the [results and modeling limits](transfers.md).
+
 ## Command reference
 
 Run `make baseline ARGS="--help"` to see all flags. You can also invoke
@@ -357,8 +496,13 @@ and `summary.json` in memory and leaves the directory unchanged. Add
 | `--clients`, `--lead-ms` | Generate multiple clients and potential hints. Lead defaults to 100 ms |
 | `--trace` | Load an existing KVCue trace. Omit generation flags |
 | `--prefetch` | Execute hints with the configured storage. `make prefetch` enables shared storage and defaults to the two-client fixture |
+| `--preparation` | Choose `warmup` (default), `transfer` or `adaptive`. The two direct modes require shared storage and hints |
+| `--expected-lead-ms` | Adaptive estimate of time from hint to demand. Defaults to 100. Does not change the trace |
+| `--routing` | Choose `load-only` (default), `load-queue`, `cache-aware` or the `locality-first` diagnostic with any storage or hint setting |
+| `--kv-event-delay-us` | Delay KV index updates in microseconds for `cache-aware` or `locality-first`. Default is 0 |
+| `--explain-routing` | Save a verbose native log and `raw/routing.jsonl`. Requires `--out` |
 | `--workers` | Set the simulated replica count. Default is 2 |
-| `--config` | Directory with both YAML files. Default is `configs/blis/` |
+| `--config` | Directory with `scenario.yaml` and `load-only.yaml`. Other policies also need `prefix-routing.yaml.in`. Default is `configs/blis/` |
 | `--blis` | Override `KVCUE_BLIS` and the default `.tools/blis` path |
 | `--out` | Write to a new directory. Its parent may already exist |
 | `--format` | Choose `text` or `json` for terminal output |
@@ -384,7 +528,7 @@ may download development dependencies.
 | Command | What it checks |
 | --- | --- |
 | `make test-core` | Workload generation, adapter translation, validation and metrics without a BLIS binary |
-| `make test` | Unit and integration tests. Run `make setup-blis` and `make setup-shared` first |
+| `make test` | Unit and integration tests. Run `make setup-blis`, `make setup-shared` and `make setup-transfer` first |
 | `make check` | Ruff formatting and lint checks, then the full test suite |
 
 ## Troubleshooting
@@ -393,6 +537,7 @@ may download development dependencies.
 | --- | --- |
 | `BLIS missing` or wrong revision | Check `echo "$KVCUE_BLIS"`. Use `unset KVCUE_BLIS` to return to the local build. Setup verifies an existing binary, so move an outdated copy aside before rebuilding |
 | `Shared BLIS missing` or `lacks bounded storage support` | Check `KVCUE_BLIS_SHARED` and run `make setup-shared`. An unmodified BLIS binary cannot enforce the requested shared budget |
+| `Transfer BLIS missing` or `lacks direct KV transfers` | Check `KVCUE_BLIS_TRANSFER` and run `make setup-transfer` |
 | `File exists` | Pick a fresh `--out` path, including after a failed run. KVCue protects previous files |
 | `expected KVCue trace version 1` | Pass the top-level `trace.json` to `--trace`. The files under `raw/` use BLIS formats |
 | BLIS replay failed | Run with `--out`, read `raw/blis.log` and check both YAML files. A partial directory can help explain the failure |

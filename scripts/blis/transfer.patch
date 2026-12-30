@@ -1,0 +1,328 @@
+diff --git a/sim/cluster/cluster_event.go b/sim/cluster/cluster_event.go
+index 6940b64..437f9c7 100644
+--- a/sim/cluster/cluster_event.go
++++ b/sim/cluster/cluster_event.go
+@@ -317,6 +317,7 @@ func (e *ClusterArrivalEvent) Execute(cs *ClusterSimulator) {
+ 	// arrival exactly once, in clock-monotonic order (INV-3). REDIRECT
+ 	// re-injections are filtered inside fireArrivalHook.
+ 	cs.fireArrivalHook(e.request, e.time)
++	cs.scheduleCues(e.request, e.time)
+ 	cs.gateway.OnArrival(e.request)
+ }
+ 
+diff --git a/sim/engine_driver.go b/sim/engine_driver.go
+index 3d81c3c..387296e 100644
+--- a/sim/engine_driver.go
++++ b/sim/engine_driver.go
+@@ -1148,15 +1148,7 @@ func (d *EngineDriver) rearmWake(now int64) {
+ // finishes, in the host's report terms.
+ func (d *EngineDriver) apply(b engine.Batch, res engine.Result, end int64) {
+ 	d.noteHandoffs(res.Handoffs)
+-	if d.kvEventSink != nil && len(res.KVEvents) > 0 {
+-		events := make([]KVEvent, len(res.KVEvents))
+-		for i, e := range res.KVEvents {
+-			events[i] = KVEvent{Removed: e.Removed, Hash: e.Hash, Parent: e.Parent, Tokens: tokenIDs(e.Tokens), Tier: e.Tier,
+-				Cleared: e.Cleared, LoRAID: e.LoRAID, LoRAName: e.LoRAName, ExtraKeys: e.ExtraKeys,
+-				CacheSalt: e.CacheSalt, GroupIdx: e.GroupIdx, SpecKind: e.SpecKind, SlidingWindow: e.SlidingWindow}
+-		}
+-		d.kvEventSink(end, events)
+-	}
++	d.KVCuePublish(res.KVEvents, end)
+ 	tokenAt := end + d.cfg.OutputTokenProcessingTime
+ 	// The ids of the step's first tokens; most steps have none, and a nil map reads as empty.
+ 	var firsts map[string]bool
+@@ -1806,3 +1798,19 @@ func emittedOrderNames[V any](order []string, emitted map[string]V) bool {
+ 	}
+ 	return true
+ }
++
++func (d *EngineDriver) KVCuePrice(t engine.Transfer) kernel.TransferDemand {
++	return d.priceTransfer(t)
++}
++
++func (d *EngineDriver) KVCuePublish(changes []engine.KVEvent, end int64) {
++	if d.kvEventSink != nil && len(changes) > 0 {
++		events := make([]KVEvent, len(changes))
++		for i, e := range changes {
++			events[i] = KVEvent{Removed: e.Removed, Hash: e.Hash, Parent: e.Parent, Tokens: tokenIDs(e.Tokens), Tier: e.Tier,
++				Cleared: e.Cleared, LoRAID: e.LoRAID, LoRAName: e.LoRAName, ExtraKeys: e.ExtraKeys,
++				CacheSalt: e.CacheSalt, GroupIdx: e.GroupIdx, SpecKind: e.SpecKind, SlidingWindow: e.SlidingWindow}
++		}
++		d.kvEventSink(end, events)
++	}
++}
+diff --git a/engines/vllm/core/connector/tiering/kvcue.go b/engines/vllm/core/connector/tiering/kvcue.go
+new file mode 100644
+index 0000000..902c5f5
+--- /dev/null
++++ b/engines/vllm/core/connector/tiering/kvcue.go
+@@ -0,0 +1,37 @@
++package tiering
++
++import (
++	"fmt"
++	"os"
++)
++
++// KVCueCall uses the same ordered, private storage socket for control messages.
++func KVCueCall(msg any, answer any) {
++	if err := kvBridge.Encode(msg); err != nil {
++		panic(err)
++	}
++	if err := kvReply.Decode(answer); err != nil {
++		panic(err)
++	}
++}
++
++func init() {
++	if os.Getenv("KVCUE_TRANSFER_INFO") == "1" {
++		fmt.Println("kvcue-transfer-v1")
++		os.Exit(0)
++	}
++}
++
++func (t *FSTier) KVCueSize() int64 { return t.cfg.BlockBytes }
++
++func (t *FSTier) KVCueRead(id string, paths []string, start, end int64) bool {
++	var response storageReply
++	KVCueCall(map[string]any{
++		"op": "read", "model": t.Model, "root": t.cfg.RootDir, "worker": t.Worker,
++		"keys": paths, "block_bytes": t.cfg.BlockBytes, "now_us": end,
++		"request": id, "chunks": len(paths), "submitted_us": start,
++	}, &response)
++	return response.Accepted == len(paths)
++}
++
++func (t *FSTier) KVCueRoot() string { return t.cfg.RootDir }
+diff --git a/engines/vllm/core/kv/kvcue.go b/engines/vllm/core/kv/kvcue.go
+new file mode 100644
+index 0000000..3ae1a39
+--- /dev/null
++++ b/engines/vllm/core/kv/kvcue.go
+@@ -0,0 +1,49 @@
++package kv
++
++// KVCueInstall commits a direct read atomically on landing. A resident dependency
++// evicted during I/O invalidates the plan. Demand retains priority over speculation.
++// The caller forwards only this transaction's events, preserving pending batch events.
++func (p *Pool) KVCueInstall(hashes []BlockHash, fetched []bool, run StoredRun, width int) (int, []Event) {
++	blocks := make([]*Block, len(hashes))
++	var keep []*Block
++	needed := 0
++	for i, h := range hashes {
++		b := p.Cached(h)
++		if b == nil {
++			if !fetched[i] {
++				return -1, nil
++			}
++			needed++
++			continue
++		}
++		blocks[i] = b
++		if b.RefCnt == 0 {
++			keep = append(keep, b)
++		}
++	}
++	if needed == 0 {
++		return 0, nil
++	}
++	if p.NumFree() < needed+len(keep) {
++		return -1, nil
++	}
++	if p.events != nil {
++		previous := *p.events
++		*p.events = nil
++		defer func() { *p.events = previous }()
++	}
++	p.Touch(keep)
++	fresh := p.New(needed)
++	n := 0
++	for i, b := range blocks {
++		if b != nil {
++			continue
++		}
++		blocks[i] = fresh[n]
++		n++
++		p.CacheFull(blocks, hashes, i, i+1, run, width)
++	}
++	p.Free(keep)
++	p.Free(fresh)
++	return needed, p.TakeEvents()
++}
+diff --git a/engines/vllm/core/vllm/kvcue.go b/engines/vllm/core/vllm/kvcue.go
+new file mode 100644
+index 0000000..00ce655
+--- /dev/null
++++ b/engines/vllm/core/vllm/kvcue.go
+@@ -0,0 +1,44 @@
++package vllm
++
++import (
++	"github.com/inference-sim/inference-sim/engines/vllm/core/connector/tiering"
++	"github.com/inference-sim/inference-sim/engines/vllm/core/kv"
++	"github.com/inference-sim/inference-sim/substrate/contracts/engine"
++	"github.com/inference-sim/inference-sim/substrate/contracts/engine/plan"
++	"github.com/inference-sim/inference-sim/substrate/contracts/units"
++)
++
++// KVCueProbe uses the same hash chain and file mapper as the demand connector.
++// The extension covers the single full-attention group of the KVCue fixture.
++func (e *Engine) KVCueProbe(id string, tokens []int64) (*tiering.FSTier, []string, int, engine.Transfer, func() (int, []engine.KVEvent)) {
++	m := e.s.KV
++	width := m.BlockSize()
++	if !e.s.PrefixCaching() || m.NumGroups() != 1 || m.HashBlockSize() != width ||
++		e.s.HashLookahead() != 0 || e.off == nil || e.off.tiers == nil ||
++		e.off.tiers.blocksPerChunk != 1 || len(e.off.tiers.tiers) != 1 || e.off.tiers.tiers[0].fs == nil {
++		panic("KVCue requires one full-attention group with one GPU block per file")
++	}
++	b := e.off.tiers.tiers[0]
++	keys := kv.BlockKeys{Seed: e.hashSeed}
++	hashes := kv.BlockHashes(tokens, width, keys)
++	fetched := make([]bool, len(hashes))
++	var paths []string
++	free := m.Pool.NumFree()
++	for i, h := range hashes {
++		if block := m.Pool.Cached(h); block != nil {
++			if block.RefCnt == 0 {
++				free--
++			}
++			continue
++		}
++		paths = append(paths, b.fs.FileName(tiering.MakeKey(h, 0)))
++		fetched[i] = true
++	}
++	move := engine.Transfer{Request: id, Kind: engine.TransferLoad, Tier: b.label, Tokens: len(paths) * width, Blocks: len(paths)}
++	move.Move = plan.Transfer{Tokens: units.Tokens(move.Tokens), From: e.off.at, To: e.off.at, Tier: b.device, Kind: plan.TransferFromTier}
++	install := func() (int, []engine.KVEvent) {
++		n, events := m.Pool.KVCueInstall(hashes, fetched, kv.StoredRun{Tokens: tokens, Keys: keys, NumPromptTokens: len(tokens)}, width)
++		return n, kvEvents(e.indexable(events))
++	}
++	return b.fs, paths, free, move, install
++}
+diff --git a/sim/cluster/kvcue.go b/sim/cluster/kvcue.go
+new file mode 100644
+index 0000000..7cfb140
+--- /dev/null
++++ b/sim/cluster/kvcue.go
+@@ -0,0 +1,121 @@
++package cluster
++
++import (
++	"encoding/json"
++	"os"
++
++	"github.com/inference-sim/inference-sim/engines/vllm/core/connector/tiering"
++	"github.com/inference-sim/inference-sim/sim"
++	"github.com/inference-sim/inference-sim/substrate/contracts/engine"
++	"github.com/inference-sim/inference-sim/substrate/contracts/kernel"
++)
++
++// Attach each dispatch to its previously submitted source. The policy sees
++// only the known prefix and the live worker snapshots at dispatch time.
++type cue struct {
++	ID      string
++	At, End int64
++	Tokens  int
++	prefix  []int64
++}
++
++var cues map[string][]cue
++
++func init() {
++	if path := os.Getenv("KVCUE_TRANSFERS"); path != "" {
++		data, err := os.ReadFile(path)
++		if err != nil {
++			panic(err)
++		}
++		if err = json.Unmarshal(data, &cues); err != nil {
++			panic(err)
++		}
++	}
++}
++
++func (c *cue) Timestamp() int64 { return c.At }
++
++func (c *cue) Priority() int { return 1 }
++
++func (cs *ClusterSimulator) scheduleCues(r *sim.Request, now int64) {
++	if len(cues) == 0 {
++		return
++	}
++	for _, c := range cues[r.ID] {
++		if c.At < now || c.End <= c.At || c.Tokens > len(r.InputTokens) {
++			panic("invalid KVCue timeline")
++		}
++		for _, token := range r.InputTokens[:c.Tokens] {
++			c.prefix = append(c.prefix, int64(token))
++		}
++		cs.schedule(&c, &cs.kvConnectorSender)
++	}
++	delete(cues, r.ID)
++}
++
++type cueEngine interface {
++	KVCueProbe(string, []int64) (*tiering.FSTier, []string, int, engine.Transfer, func() (int, []engine.KVEvent))
++}
++type candidate struct {
++	Worker  string   `json:"worker"`
++	Running int      `json:"running"`
++	Waiting int      `json:"waiting"`
++	Free    int      `json:"free"`
++	Keys    []string `json:"keys"`
++	Sharing int      `json:"sharing"`
++	Alone   int64    `json:"alone_us"`
++	fs      *tiering.FSTier
++	demand  kernel.TransferDemand
++	install func() (int, []engine.KVEvent)
++}
++
++func (c *cue) Execute(cs *ClusterSimulator) {
++	choices := make([]candidate, len(cs.instances))
++	for i, inst := range cs.instances {
++		d := inst.Driver()
++		fs, paths, free, move, install := d.Engine().(cueEngine).KVCueProbe(c.ID, c.prefix)
++		entry := candidate{Worker: fs.Worker, Running: d.BatchSize(), Waiting: d.QueueDepth(), Free: free, Keys: paths, fs: fs, install: install}
++		if len(paths) > 0 {
++			entry.demand = d.KVCuePrice(move)
++			flow := FlowOf(entry.demand)
++			entry.Alone = AloneTicks(flow)
++			for _, link := range flow.Links {
++				entry.Sharing = max(entry.Sharing, cs.pdLinks.inFlight[link.ID])
++			}
++		}
++		choices[i] = entry
++	}
++	fs := choices[0].fs
++	var answer struct{ Index int }
++	tiering.KVCueCall(map[string]any{
++		"op": "dispatch", "request": c.ID, "now_us": c.At, "candidates": choices,
++		"block_bytes": fs.KVCueSize(), "model": fs.Model,
++		"root": fs.KVCueRoot(), "width": cs.instances[0].Driver().Snapshot().KVBlockSize,
++	}, &answer)
++	if answer.Index < 0 {
++		return
++	}
++	choice := choices[answer.Index]
++	if len(choice.Keys) == 0 {
++		panic("KVCue scheduled an empty transfer")
++	}
++	cs.admitTierFlow(choice.demand, c.At, func(at int64) {
++		valid := choice.fs.KVCueRead(c.ID, choice.Keys, c.At, at)
++		status, installed := "invalid", 0
++		if at >= c.End {
++			status = "expired"
++		} else if valid {
++			n, events := choice.install()
++			switch {
++			case n < 0:
++				status = "changed"
++			case n == 0:
++				status = "redundant"
++			default:
++				status, installed = "installed", n
++				cs.instances[answer.Index].Driver().KVCuePublish(events, at)
++			}
++		}
++		tiering.KVCueCall(map[string]any{"op": "land", "request": c.ID, "now_us": at, "status": status, "installed": installed}, &struct{}{})
++	})
++}

@@ -7,7 +7,7 @@ conversation is about to resume. KVCue explores whether a serving system can
 use that time to load the conversation’s key–value (KV) cache onto a worker
 before the user presses Send.
 
-**Milestones 1–3 run on CPU.** Multiple clients can send hints to a Python
+**Milestones 1–4.2 run on CPU.** Multiple clients can send hints to a Python
 gateway before their final prompts arrive. Two simulated vLLM workers share
 bounded KV storage for two reasons.
 
@@ -16,8 +16,9 @@ bounded KV storage for two reasons.
 - When the worker holding a prefix has a long queue, another worker can
   retrieve the prefix and serve the client.
 
-BLIS measures both cases with the same load-based llm-d router. All timings
-are simulated. Cache-aware routing is the next experiment.
+BLIS runs the embedded llm-d router. It balances active requests by default.
+The cache-aware policy also considers queue depth and local KV blocks.
+All timings are simulated.
 
 ## Run the baseline
 
@@ -84,7 +85,46 @@ clients under sustained load, hints increased p95 TTFT across all five seeds.
 The [runbook](docs/runbook.md#8-replay-client-hints) shows how to verify
 the original publisher, worker backlog, extra computation and failed hints.
 
-Run `make check` with both executables for lint, formatting and all tests,
+## Compare routing with and without hints
+
+After `make setup-shared`, run the same burst with hints off and on, then
+compare all policies on three controlled traces and an eight-client workload.
+
+```sh
+make shared ARGS="--trace configs/traces/hot-prefix.json --routing cache-aware"
+make prefetch TRACE=configs/traces/hot-prefix.json ARGS="--routing cache-aware"
+make routing-study
+```
+
+In the [five-seed study](docs/routing.md), cache-aware routing alone reduced
+p95 TTFT by **26.8–30.1%** versus load-only routing with shared storage.
+Adding one-token warm-ups with 100 ms notice increased p95 by 0.414–5.421 ms.
+The [runbook](docs/runbook.md#9-compare-routing-policies) shows how to
+reproduce the study and inspect each worker's score.
+
+## Compare direct transfers and adaptive admission
+
+The [transfer experiments](docs/transfers.md) use a separate BLIS build
+that can read shared KV into the simulated GPU cache without generating
+tokens. The Python gateway can also decline a read based on worker load,
+memory, link contention and expected notice.
+
+```sh
+make setup-transfer
+make prefetch TRACE=configs/traces/busy-worker.json ARGS="--routing cache-aware --preparation transfer"
+make prefetch TRACE=configs/traces/competing-reads.json ARGS="--routing cache-aware --preparation adaptive"
+make transfer-study
+```
+
+In the busy-worker trace, a 40 MiB read finished before submission and
+reduced follow-up TTFT from 44.444 to 37.064 ms. Across five sustained
+workloads, neither direct policy consistently reduced p95. The
+[runbook](docs/runbook.md#10-test-direct-kv-transfers) shows how to
+inspect an individual read and reproduce the comparisons.
+
+## Test the project
+
+Run `make check` with all three executables for lint, formatting and all tests,
 or `make test-core` without BLIS. These use uv and the committed Python
 lockfile. If uv is missing, run `python3 -m venv .venv` then
 `.venv/bin/python -m pip install uv`.
@@ -94,7 +134,7 @@ lockfile. If uv is missing, run `python3 -m venv .venv` then
 | Start here | What you can change |
 | --- | --- |
 | [Scenario](configs/blis/scenario.yaml) | Modeled hardware, worker limits, and KV capacity |
-| [Routing policy](configs/blis/load-only.yaml) | How the embedded llm-d router selects workers |
+| [Routing policies](src/kvcue/adapters/blis_routing.py) | How llm-d weighs load, queue depth and local prefix reuse |
 | [Contracts](src/kvcue/contracts.py) | Requests, results, and the backend interface |
 | [Adapters](src/kvcue/adapters/) | How an external tool executes the trace |
 | [Shared cache](src/kvcue/cache/shared.py) | Block identity, admission, LRU eviction and read validation |
@@ -135,7 +175,7 @@ gateway, cache directory, workers, and storage paths.
 
 ## Evaluation plan
 
-Replay the same seeded request trace across four configurations.
+Replay the same seeded request trace across the variants and controls.
 
 | Variant | Cache access | Action on client hint | Routing |
 | --- | --- | --- | --- |
@@ -143,11 +183,14 @@ Replay the same seeded request trace across four configurations.
 | B · Shared cache | Workers can also fetch shared blocks on demand | None | Same as A |
 | C · Local preparation | Local blocks only | Warm the known prefix with one output token | Same as A |
 | B + hints | Local and shared blocks | Warm the prefix with shared retrieval enabled | Same as A |
-| D · KVCue (planned) | Local and shared blocks | Prefetch before submission | Weigh cache readiness, queue depth, and capacity |
+| B + routing | Local and shared blocks | None | Weigh active requests, queue depth and local prefix coverage |
+| D1 · Original D | Local and shared blocks | Warm the prefix with shared retrieval enabled | Same as B + routing, scored independently at warm-up and demand |
+| D2 · Direct transfer | Local and shared blocks | Retrieve missing blocks when feasible | Python selects a transfer target, llm-d routes demand |
+| D3 · Adaptive transfer | Local and shared blocks | Apply additional admission checks before reading | Same as D2 |
 
-C measures speculative computation. B + hints also allows the warm-up to
-load blocks from another worker's published KV. Both use a synthetic request
-that competes for resources. The final prompt arrives independently.
+C measures speculative computation. B + hints and D1 also allow the warm-up
+to load blocks from another worker's published KV. All three use a synthetic
+one-token request that competes for resources. The final prompt arrives independently.
 
 Keep worker resources, offered load, and model timing fixed within each
 comparison. Report storage capacity by tier and separate cold and warm runs.
@@ -168,8 +211,6 @@ traffic intensity across experiments.
 
 ## Next milestone
 
-Milestone 4 will weigh queue pressure against local and shared prefix
-availability. Compare routing alone against client hints alone, then combine
-them and measure whether final requests reach the prepared worker.
-The [roadmap](PROJECT_CONTEXT.md#13-roadmap) covers routing, tensor validation
-and optional GPU experiments.
+Milestone 5 will test when early hints pay off across workloads and resource
+budgets. The [roadmap](PROJECT_CONTEXT.md#13-roadmap) covers the experimental
+matrix, tensor validation and optional GPU experiments.

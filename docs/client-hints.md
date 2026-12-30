@@ -25,7 +25,9 @@ to its reported improvement.
 KVCue asks what happens when several clients send signals, the source
 and destination workers differ, and speculative work competes with demand.
 The current gateway limits reservations but cannot restrict warm-ups to
-idle workers. This distinction matters under load.
+idle workers. This distinction matters under load. The later
+[direct transfer experiment](transfers.md) exercises a separate path
+that can decline a read before it consumes bandwidth.
 
 ## Controlled experiments
 
@@ -88,8 +90,8 @@ blocks from another client were late. The remaining warm-up finished on
 a different worker from demand. At 200 ms, the longer reservations reduced
 admissions and 595 warm-ups finished on a different worker from demand.
 A longer lead also changes which prior prefixes are known. Compare each
-row to its own control. The next experiment should test target selection
-and the cost of sending demand to a prepared but busy worker.
+row to its own control. The [routing study](routing.md) tests target
+selection and the cost of sending demand to a prepared but busy worker.
 
 ## Replay contract
 
