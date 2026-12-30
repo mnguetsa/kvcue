@@ -10,7 +10,10 @@ adaptive admission. [Section 11](#11-sweep-shared-cache-capacity) runs
 the milestone 5 capacity study. [Section 12](#12-test-prefix-length-and-client-signals)
 tests prefix length, traffic, reuse, signal quality and admission.
 [Section 13](#13-test-shared-io-policies) covers duplicate writes, equal
-bandwidth budgets and demand-time retrieval.
+bandwidth budgets and demand-time retrieval. For real model weights,
+go directly to [section 14](#14-validate-kv-on-cpu). The Dynamo,
+LMCache and vLLM experiment is in
+[section 15](#15-run-the-two-worker-serving-experiment).
 
 Run the shell commands from the KVCue repository root in the **same terminal**
 (zsh or Bash). If you already have `.tools/blis`, start with the
@@ -18,7 +21,7 @@ Run the shell commands from the KVCue repository root in the **same terminal**
 
 ## 1. Set up once
 
-The runner uses Python 3.11+ and Make. BLIS runs on the CPU. You can leave
+The simulator uses Python 3.11+ and Make. BLIS runs on the CPU. You can leave
 Docker, vLLM, LMCache and inference servers off. No GPU or model download
 is needed.
 
@@ -667,6 +670,7 @@ number of simulator processes on your machine.
 | `raw-` prefix | Disable write filtering. Compare `raw-client` with `client` |
 | `-open` suffix | Remove the rate cap. Keep gateway limits and the simulated links |
 | `-adaptive` suffix | Compare fetching with recomputing at demand. The earlier D3 policy checks speculative reads instead |
+| `-projected` suffix | Project the remaining transfer time and credit potential overlap with other prompt work. Opt in with `--projected` |
 | `-recompute` suffix | Decline new shared reads at demand. Local KV, host hits and already prepared KV remain usable |
 
 With `--demand-only` the study runs five policies, covering local routing,
@@ -696,6 +700,34 @@ done
 make policy-study ARGS="--out $study/gen3 --device nvme_gen3 --demand-only --seeds 47 48 49 50 51 --jobs 3"
 ```
 
+### Replay the final decision
+
+Run `make setup-policy` again if you have the first policy executable.
+The builder recognizes v1 and upgrades it to `kvcue-policy-v2`.
+Saved v1 reports still support offline summaries. The
+[final comparison](policies.md#final-demand-decision) adds the projected
+policy to each predictor and the no-hint control. This gives 20 arms in
+the first command and six per demand-only study.
+
+```sh
+make setup-policy
+mkdir -p runs
+final_dir=$(mktemp -d runs/decision.XXXXXX)
+echo "$final_dir"
+common="--seeds 62 63 64 65 66 --projected --jobs 3"
+make policy-study ARGS="--out $final_dir/busy --tokens 512 --spacing 1 $common"
+make policy-study ARGS="--out $final_dir/gen4 --tokens 1024 --spacing 6 --demand-only $common"
+make policy-study ARGS="--out $final_dir/gen3 --tokens 1024 --spacing 6 --device nvme_gen3 --demand-only $common"
+make policy-study ARGS="--out $final_dir/sata --tokens 1024 --spacing 24 --device sata_ssd --demand-only $common"
+grep -m 1 '"op": "demand"' "$final_dir/busy/seed-62/shared-projected/raw/policy.jsonl"
+```
+
+In the projected arm, `projected_us` is the transfer estimate before
+overlap. `queued_tokens` counts other unfinished prompt tokens.
+`overlap_us` is the capped credit and `fetch_us` is the remaining
+visible cost. If that cost equals or exceeds `recompute_us` the new
+read is declined. The earlier adaptive arm uses flow counts instead.
+
 ### Trace one decision
 
 ```sh
@@ -723,6 +755,127 @@ make policy-study ARGS="--summarize $study/long"
   demand and routing, replays the budget, and reconciles policy events
   with transfer logs before regenerating the report, CSV and SVG. It
   works without a simulator.
+
+## 14. Validate KV on CPU
+
+Use this path independently of BLIS. You need Make, uv, enough memory
+for one FP32 model and several GiB of free disk space. The first run
+uses the network to install the isolated Python 3.13 environment under
+`.tools/validation-env` and download roughly 1.5 GB of public Qwen3
+weights and tokenizer data into `.tools/hf`. Setup verifies the pinned
+weights checksum. The tests and benchmark then work offline.
+
+```sh
+make setup-hardware
+make test-hardware
+make validate-cpu
+cat runs/cpu-validation/report.md
+```
+
+- `test-hardware` uses a tiny seeded model. It checks tensor equality,
+  private scope isolation, invalid shapes, dtypes and layer names, and
+  compares resumed decoding to a full forward pass at each step.
+- `validate-cpu` runs the [real-model check](hardware.md). The publisher
+  writes public prefix KV and exits. A new process restores that file
+  and answers the same question with and without KV. The script refuses
+  to overwrite a run and stops on a token or logit mismatch.
+- Read `report.md` for medians and ranges. `results.json` contains the
+  environment, model revision, individual samples and greedy token IDs.
+  Prefix KV lives only in a temporary directory. Model startup and
+  tokenization are excluded. `prepared` assumes a correct hint arrived
+  early enough for the entire restore. Compare its advance work with
+  your expected lead time before interpreting the TTFT difference.
+
+To repeat with a fresh output directory or reduce the working set,
+select distinct prefix lengths in the range 1–2,048 tokens. The default
+uses 128 and 512 tokens, six trials each and four CPU threads.
+
+```sh
+mkdir -p runs
+cpu_dir=$(mktemp -d runs/cpu.XXXXXX)
+make validate-cpu ARGS="--out $cpu_dir/check --tokens 128 --repeats 3 --threads 2"
+cat "$cpu_dir/check/report.md"
+```
+
+These commands never provision GPU resources or start an inference
+service. See the [serving protocol](serving.md) for experiments
+with real client signals, LMCache, vLLM and NVIDIA Dynamo.
+
+## 15. Run the two-worker serving experiment
+
+The [study](serving.md) compares local caching, shared retrieval, server
+prediction and client hints. Each arm gets a fresh container. You can
+inspect a study without Docker, GPUs or model downloads.
+
+```sh
+make test-serving
+make serving-plan ARGS="--seeds 67 68 69 --out runs/serving-preview"
+cat runs/serving-preview/study.json
+head -40 runs/serving-preview/cross-client/67/schedule.json
+python3 scripts/serving/stack.py plan
+```
+
+The tests use local HTTP fixtures. The plan saves settings, shuffled
+execution order and both hint schedules. No latency measurements are
+produced. Three seeds × two scenarios × four arms require 24 separate
+launches for a real comparison. Setup time is outside TTFT.
+
+### Run on an approved GPU host
+
+Read [deployment and cleanup](serving-deploy.md) first. Use a dedicated
+Linux machine with two NVIDIA GPUs, a local Docker daemon and sufficient
+budget. The launcher assumes GPUs 0 and 1 are reserved for the study.
+It never starts or stops a cloud VM.
+
+```sh
+make setup-serving
+make serving-check
+make serving-study ARGS="--out runs/gpu-smoke --requests 24 --seeds 67"
+cat runs/gpu-smoke/report.md
+```
+
+Setup fetches the pinned runtime and model. The check verifies the
+host, both devices, image and model files. The smoke study exercises
+all four arms and both scenarios. Inspect the probes, foreground errors,
+pressure errors, queue samples, prefetch outcomes and driver lag before
+running a larger campaign. A smoke run is too small to assess tail latency.
+
+```sh
+make serving-study ARGS="--out runs/gpu-paired --seeds 67 68 69"
+make serving-report RUN=runs/gpu-paired
+cat runs/gpu-paired/report.md
+```
+
+Use `--scenarios cross-client` or `--scenarios busy-owner` for one
+scenario. To change the workload, copy the [paired plan](../configs/serving/paired.json)
+and pass `--config path/to/plan.json`. Use a new output directory each
+time. The default 150 ms TTFT objective is illustrative. Choose any
+different SLO before collecting the runs you intend to compare.
+
+### Inspect the evidence
+
+```sh
+arm=runs/gpu-paired/busy-owner/67/client
+cat "$arm/probe.json"
+head -2 "$arm/hints.jsonl"
+head -2 "$arm/demand.jsonl"
+cat "$arm/metrics.json"
+```
+
+- `study.json` and `host.json` capture the plan, code revision, package
+  pins, local image ID and devices. `status.json` distinguishes a finished
+  collection from a failed stage. Review the report even after completion.
+- Each arm has `trace.json`, `probe.json`, `publication.json` and raw
+  streams for demand, pressure, hints and metrics samples. A warm failure
+  leaves demand on its normal route. An isolation failure stops the study.
+- `serving-report` rechecks stored inputs and regenerates `summary.json`
+  and `report.md` without Docker. Review each seed and the paired p95
+  differences. A negative client-minus-shared difference favors hints.
+  Check client-minus-server to isolate the value of client information.
+  Incomplete observations and unavailable counters need separate review.
+- For an interrupted run, keep its original artifacts, check for the
+  named container using the deployment guide, then rerun into a new
+  directory. Stopping a container does not end host billing.
 
 ## Command reference
 

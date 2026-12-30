@@ -7,7 +7,7 @@ from pathlib import Path
 from kvcue.cache.shared import Key, SharedCache
 from kvcue.gateway.io_policy import IOPolicy, SpeculativeBudget
 
-POLICY_VERSION = "kvcue-policy-v1"
+POLICY_VERSION = "kvcue-policy-v2"
 
 
 class PolicyBridge:
@@ -33,9 +33,7 @@ class PolicyBridge:
             )
             return {"skip": skip}
         if msg["op"] == "demand":
-            decision = self.config.decide(
-                **{k: msg[k] for k in ("blocks", "read_us", "readers", "stage_us", "staging")}
-            )
+            decision = self.config.evaluate(msg)
             self.events.append({**msg, **decision})
             return {"fetch": decision["fetch"]}
         raise ValueError("unexpected BLIS policy callback")
@@ -49,11 +47,13 @@ class PolicyBridge:
         return summarize_policy(self.config, self.events, read_bytes)
 
 
-def summarize_policy(config: IOPolicy, events: list[dict], spent: int) -> dict:
+def summarize_policy(
+    config: IOPolicy, events: list[dict], spent: int, version: str = POLICY_VERSION
+) -> dict:
     writes = [e for e in events if e["op"] == "write_check"]
     demand = [e for e in events if e["op"] == "demand"]
     return dict(
-        version=POLICY_VERSION,
+        version=version,
         **asdict(config),
         checked_bytes=sum(e["blocks"] * e["block_bytes"] for e in writes),
         skipped_bytes=sum(e["skipped"] * e["block_bytes"] for e in writes),

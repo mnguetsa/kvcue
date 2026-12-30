@@ -196,11 +196,9 @@ tokens uncached per replay and increased p95 by 5.36 ms. Adding capped
 client hints gave the same direction of change, with p95 rising from
 226.107 to 232.789 ms. On Gen3, p95 improved on only one of five seeds.
 
-**Recommendation.** Keep normal retrieval as the NVMe control. Test a
-rule that measures remaining link work and accounts for the cost of
-adding prefill to a busy worker. Compare it with the best fixed choice
-per device on new traces. The current estimator treats all competing
-flows as active for the whole read and assumes idle compute.
+This prompted one final comparison. The adaptive estimator treats all
+competing flows as active for the entire read and assumes idle compute.
+The [projection experiment](#final-demand-decision) relaxes both assumptions.
 
 ## What these numbers cover
 
@@ -222,3 +220,56 @@ flows as active for the whole read and assumes idle compute.
 - The study uses simulated storage timing and zero-cost directory checks.
   Clock time in the Python process is outside simulated TTFT. The results
   do not measure hardware performance, sustainable goodput or financial cost.
+
+## Final demand decision
+
+**Freeze the simulator here.** The new `-projected` policy recovered the
+loss on busy Gen4. Without hints its p95 matched the better fixed policy
+on all five seeds in each setting. These observations support using fixed
+policies as controls on hardware. They do not establish that a dynamic
+rule beats a well-chosen fixed one.
+
+At the first eligible demand lookup, BLIS copies its current link state.
+It advances active flows and a hypothetical storage read, then the host
+copy, allowing competing flows to finish. It sees no future arrivals.
+Python estimates how much of this time could overlap other prompts on
+the worker. With the fixture's 16-token blocks and cost in µs per block,
+
+```text
+recompute = candidate_blocks × cost
+overlap   = min(recompute, floor(other_prompt_tokens × cost / 16))
+visible   = max(0, projected_transfer_time − overlap)
+fetch if visible < recompute
+```
+
+The cap limits credit to one candidate prefix. Other unfinished prompts
+can include later queue entries or eventual cache hits, so the estimate
+can be optimistic. A tie favors prefill. The projection applies only to
+new demand reads. Speculative admission and routing are unchanged.
+
+### Results on seeds 62–66
+
+Each cell is the mean of five per-replay p95 TTFT values in ms. We ran
+190 additional cold replays of 400 requests each. All 76,000 requests
+completed. These are new draws from the same synthetic workload family.
+See the [reproduction commands](runbook.md#replay-the-final-decision).
+
+| Storage · tokens · spacing | Signal | Fetch | Recompute | Adaptive | Projected |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Gen4 · 512 · 1× | None | 231.732 | 339.560 | 239.462 | 231.732 |
+| Gen4 · 512 · 1× | Client | 235.766 | 334.582 | 239.121 | 235.501 |
+| Gen4 · 512 · 1× | Server | 229.640 | 343.254 | 238.354 | 230.474 |
+| Gen4 · 1,024 · 6× | None | 106.991 | 125.077 | 106.991 | 106.991 |
+| Gen3 · 1,024 · 6× | None | 116.267 | 125.077 | 116.267 | 116.267 |
+| SATA · 1,024 · 24× | None | 357.387 | 107.011 | 107.011 | 107.011 |
+
+With busy Gen4 and no hints the new rule accepted all 1,151 eligible
+reads. The adaptive rule declined 49 in its own replays. The new rule
+lowered p95 on four of five seeds versus adaptive, losing by 0.54 ms
+on the fifth. It declined every SATA read and one Gen3 read. Decisions
+change future cache contents, so totals can differ between policies.
+
+At the same 256 MiB/s speculative cap, the client signal added 3.769 ms
+to projected p95 relative to no signal on busy Gen4. The server predictor
+reduced it by 1.258 ms. The [CPU test](hardware.md) isolates the cost of
+moving real KV before drawing further conclusions about advance signals.

@@ -4,7 +4,7 @@
 
 KVCue is an independent systems research project. The first milestone is a GPU-free simulation.
 
-This document describes research objectives, constraints, and proposed experiments. Variants [A](docs/baseline.md), [B](docs/shared-cache.md), [C and B with client hints](docs/client-hints.md), [D1 and routing controls](docs/routing.md) and [D2–D3](docs/transfers.md) run on CPU with BLIS. The first [shared capacity sweep](docs/capacity.md) compares them under matched demand. Hardware measurements are pending.
+This document describes research objectives, constraints, and proposed experiments. Variants [A](docs/baseline.md), [B](docs/shared-cache.md), [C and B with client hints](docs/client-hints.md), [D1 and routing controls](docs/routing.md) and [D2–D3](docs/transfers.md) run on CPU with BLIS. The first [shared capacity sweep](docs/capacity.md) compares them under matched demand. The simulator study is frozen. [CPU validation](docs/hardware.md) measured real KV transport. GPU serving remains untested.
 
 ## 1. Research question and objectives
 
@@ -217,11 +217,12 @@ Suggested keys use a versioned hash of namespace, model/execution compatibility 
 | Simulator | BLIS v0.26.3 | Pinned release for local experiments and a separate build with storage callbacks for shared experiments. See the [decision and alternatives](docs/architecture.md). |
 | Worker selection | Embedded llm-d router | Python selects a [policy](docs/routing.md). The simulator scores workers using current load, sampled queue depth and local block events. |
 | Worker model | BLIS vLLM model with local KV blocks | B adds host staging and a Python directory for one bounded shared filesystem. Client hints use either one-token warm-ups or dedicated reads into the worker pool. |
-| CPU functional model | Qwen3-0.6B using Python, PyTorch and Transformers | Candidate; verify availability, model revision, cache APIs and memory footprint |
-| Real serving engine | vLLM with an OpenAI-compatible API and cache integration | Candidate for validation |
-| GPU model | Qwen3-4B-Instruct-2507 | Candidate |
+| CPU functional model | Qwen3-0.6B using Python, PyTorch and Transformers | Verified FP32 prefix transport across processes at 128 and 512 tokens |
+| Live worker selection | NVIDIA Dynamo 1.8.0 KV router | [GPU study](docs/serving.md) launcher implemented, live verification pending |
+| Real serving engine | vLLM 0.35.0 with Dynamo's completions endpoint | HTTP contract tested with fixtures |
+| GPU model | Qwen3-0.6B BF16 for the first two-worker run | Same revision as CPU validation. Qwen3-4B-Instruct-2507 remains a larger candidate |
 | Optional GPU environment | NVIDIA L4 with 24 GB, BF16, and an 8,192-token context | Verify compatibility and capacity |
-| External KV implementation | LMCache or Mooncake | Verify compatibility and APIs before selecting a backend |
+| External KV implementation | LMCache MP 0.5.8 | Separate host pools and one shared RAM-backed filesystem. Verify installed connector, publication, warm-up and actual reuse on hardware |
 | Metadata | In-memory directory first; Redis later if multi-process/distributed persistence is required | Proposed separation from tensor storage |
 | Local orchestration | Docker Compose with Linux network shaping using `tc netem` where available | Optional for multi-process tests |
 | Optional cloud deployment | GKE, Terraform, Helm, Kong | Evaluate if deployment requires them |
@@ -434,9 +435,13 @@ Suggested engineering defaults:
 - [x] Test [prefix lengths, sharing, repeated sessions and imperfect hints](docs/prefixes.md). Compare a history-only predictor and a calibrated speculative admission rule. Repeat the 512- and 1024-token comparisons on ten additional seeds.
 - [x] Test [write filtering, equal prefetch limits and retrieval versus recomputation](docs/policies.md). Compare both predictors under 256 and 64 MiB/s limits. Check storage choices on matched Gen4, Gen3 and SATA workloads.
 - [ ] Extend the study to workload and resource sweeps. Analyze tail latency, redundant work, sustainable goodput and network/cache costs.
-- [ ] Validate compatible KV serialization, transfer and resumed inference with a small CPU model.
+- [x] Freeze simulated demand decisions after the [held-out comparison](docs/policies.md#final-demand-decision).
+- [x] Validate [KV serialization, transfer and resumed inference](docs/hardware.md) with a small CPU model.
 - [ ] Review related research and technical implementations; document novelty/limitations without unverified claims.
-- [ ] Optionally validate the simulation with approved GPU resources and a compatible serving engine.
+- [x] Implement the [two-worker serving experiment](docs/serving.md) and test HTTP contracts, host preflight, isolation checks and reporting offline.
+- [ ] Run the serving experiment on approved GPU resources, reproduce results and review them before marking findings official.
+- [ ] After official results, prepare an installable release candidate for production operation.
+- [ ] Prepare the public release tree and archive research materials independently.
 
 ## 13. Roadmap
 
@@ -451,9 +456,14 @@ Suggested engineering defaults:
 | 4.2 — Adaptive admission | Online Python decision policy with per-hint diagnostics | Matched comparison including rejected and competing hints |
 | 5 — Research experiments | Baselines A–D plus attribution runs; parameter sweeps, raw data, plots and cost sensitivity | Reproducible conclusions, uncertainty and negative cases documented |
 | 6 — CPU validation | Qwen small-model tensor reuse/transport proof of concept | Correct resumed inference or documented compatibility limits; measured serialization/transfer separately |
-| 7 — Optional GPU validation | Pinned model, serving engine, and cache connector | Compare measured performance with simulated predictions |
+| 7 — GPU validation | Pinned Qwen, Dynamo, vLLM and LMCache experiment | Reproduce and review measured results on approved hardware |
+| 8 — Production readiness | Installable package, quickstart, stable gateway, deployment and operational guides | A new operator can install, deploy, verify, upgrade and roll back a release candidate |
+| 9 — Official repository cleanup | Preserve reproducibility, retire intermediate files and simplify the release tree | The research archive reproduces prior results and a clean clone passes the release checklist |
 
-CPU validation can run alongside later simulation work once core interfaces stabilize.
+The CPU test is independent of BLIS and the GPU stack. Milestones 8 and
+9 are deferred until the research results are official. The
+[release roadmap](docs/release-roadmap.md) defines acceptance checks
+and references LMCache's installation and quickstart structure.
 
 ## 14. Research gap and literature review
 
@@ -465,4 +475,8 @@ Review primary papers/documentation for vLLM/PagedAttention, FlashAttention, LMC
 
 [LLM-Prefetch](https://ieeexplore.ieee.org/abstract/document/11477382) motivates explicit frontend signals. See the [experiment notes](docs/client-hints.md#relationship-to-llm-prefetch) for the published result, its scope and which comparisons KVCue measures independently.
 
-**Next step** — Compare a demand policy that considers remaining transfer time and queued prefill work with fixed choices per device. The [I/O study](docs/policies.md) found that the current heuristic increased p95 on busy NVMe runs. Validate the cost of directory checks and repeat on new workload traces. Sustainable goodput, monetary cost and hardware validation remain open.
+**Next step** — Use the [serving runbook](docs/runbook.md#15-run-the-two-worker-serving-experiment)
+on approved GPU hardware. Compare shared routing with no hints, a server
+predictor and client hints. Record actual reuse after host preparation
+for both public prefixes and busy workers. Sustainable goodput and
+monetary cost remain open.

@@ -70,10 +70,19 @@ def main() -> None:
             ).strip()
             == "kvcue-transfer-v1"
         )
-        verify(target, shared, args.transfer and not previous, args.policy)
-        if not previous:
+        old_policy = (
+            args.policy
+            and subprocess.check_output(
+                [target, "version", "--json"],
+                env={**os.environ, "KVCUE_POLICY_INFO": "1"},
+                text=True,
+            ).strip()
+            == "kvcue-policy-v1"
+        )
+        verify(target, shared, args.transfer and not previous, args.policy and not old_policy)
+        if not previous and not old_policy:
             return
-        print(f"Upgrading legacy transfer extension to {TRANSFER_VERSION}")
+        print(f"Upgrading extension to {POLICY_VERSION if args.policy else TRANSFER_VERSION}")
     go = shutil.which(os.environ.get("GO", "go"))
     if not go:
         raise SystemExit("Install Go 1.27.4 to build BLIS or supply the matching executable.")
@@ -96,9 +105,15 @@ def main() -> None:
                     subprocess.run(
                         ["git", "apply", patch.with_name("policy.patch")], cwd=source, check=True
                     )
-                    packages.append("./engines/vllm/core/connector/tiering")
+                    packages.extend(
+                        [
+                            "./engines/vllm/core/connector/tiering",
+                            "./engines/vllm/core/sched",
+                            "./sim/cluster",
+                        ]
+                    )
                 subprocess.run(
-                    [go, "test", "-mod=readonly", *packages, "-run", "TestKVCue"],
+                    [go, "test", "-trimpath", "-mod=readonly", *packages, "-run", "TestKVCue"],
                     cwd=source,
                     check=True,
                 )

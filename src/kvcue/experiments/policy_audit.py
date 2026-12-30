@@ -6,7 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 from statistics import mean
 
-from kvcue.adapters.blis_policy import summarize_policy
+from kvcue.adapters.blis_policy import POLICY_VERSION, summarize_policy
 from kvcue.adapters.blis_routing import Routing
 from kvcue.adapters.blis_storage import MIB, SharedConfig
 from kvcue.adapters.blis_transfer import TRANSFER_VERSION
@@ -45,7 +45,7 @@ def _audit_budget(raw: Path, policy: IOPolicy, report: Report) -> int:
     return budget.spent
 
 
-def _audit_storage(raw: Path, policy: IOPolicy, report: Report) -> dict:
+def _audit_storage(raw: Path, policy: IOPolicy, report: Report, version: str) -> dict:
     spent = _audit_budget(raw, policy, report)
     events = list(_read_events(raw / "policy.jsonl"))
     decisions = {}
@@ -61,13 +61,11 @@ def _audit_storage(raw: Path, policy: IOPolicy, report: Report) -> dict:
             if req in decisions:
                 raise ValueError(f"{raw} duplicate demand decision")
             decisions[req] = e
-            decision = policy.decide(
-                **{k: e[k] for k in ("blocks", "read_us", "readers", "stage_us", "staging")}
-            )
+            decision = policy.evaluate(e)
             if all(e[k] == v for k, v in decision.items()):
                 continue
         raise ValueError(f"{raw} invalid policy decision")
-    io = summarize_policy(policy, events, spent)
+    io = summarize_policy(policy, events, spent, version)
     if io != report.summary["backend"].get("io_policy"):
         raise ValueError(f"{raw} mismatched I/O policy or event totals")
     written = added = reads = speculative = rejected = refused = 0
@@ -130,7 +128,7 @@ def _audit_storage(raw: Path, policy: IOPolicy, report: Report) -> dict:
     }
 
 
-def _audit_config(path: Path, plan: PolicyPlan, arm: Arm, cost: int, report: Report):
+def _audit_config(path: Path, plan: PolicyPlan, arm: Arm, cost: int, report: Report, version: str):
     backend = report.summary["backend"]
     if (
         report.metrics["completed"] != plan.requests
@@ -161,10 +159,10 @@ def _audit_config(path: Path, plan: PolicyPlan, arm: Arm, cost: int, report: Rep
         or "recompute_us_per_block" in p
     ):
         raise ValueError(f"{path} changed signal policy")
-    return _audit_storage(path / "raw", policy, report)
+    return _audit_storage(path / "raw", policy, report, version)
 
 
-def collect(root: Path, plan: PolicyPlan) -> list[dict]:
+def collect(root: Path, plan: PolicyPlan, version: str = POLICY_VERSION) -> list[dict]:
     cost = prefill_cost(root, plan.tokens)
     scenario = (root / "config/scenario.yaml").read_bytes()
     identity = None
@@ -192,7 +190,7 @@ def collect(root: Path, plan: PolicyPlan) -> list[dict]:
                 identity = common
             if common != identity or (path / "raw/scenario.yaml").read_bytes() != scenario:
                 raise ValueError(f"{path} engine or scenario mismatch")
-            io = _audit_config(path, plan, arm, cost, report)
+            io = _audit_config(path, plan, arm, cost, report, version)
             reports[arm.name] = (report, io)
         quarter = max(1, plan.requests // 4)
         # Keep the no-client-hint subset fixed across predictions and controls.

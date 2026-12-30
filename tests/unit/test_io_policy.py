@@ -22,6 +22,28 @@ def test_demand_prices_both_links_and_declines_ties():
         POLICY.decide(0, 10, 0, 10, 0)
 
 
+def test_projected_prices_remaining_service_and_caps_queue_overlap():
+    policy = replace(POLICY, demand="projected")
+    event = dict(blocks=2, read_us=900, readers=2, stage_us=100, staging=0)
+    assert not POLICY.evaluate(event)["fetch"]
+    assert policy.evaluate(dict(event, projected_us=1500, queued_tokens=0))["fetch"]
+    assert policy.evaluate(dict(event, projected_us=2400, queued_tokens=8)) == dict(
+        fetch=True, fetch_us=1900, recompute_us=2000, overlap_us=500
+    )
+    assert policy.evaluate(dict(event, projected_us=4000, queued_tokens=320)) == dict(
+        fetch=False, fetch_us=2000, recompute_us=2000, overlap_us=2000
+    )
+    assert policy.evaluate(dict(event, projected_us=1001, queued_tokens=320))["fetch_us"] == 0
+
+
+@pytest.mark.parametrize("duration,queued", [(None, 0), (1, None), (0, 0), (1, -1)])
+def test_projected_requires_a_valid_snapshot(duration, queued):
+    with pytest.raises(ValueError, match="live snapshot"):
+        replace(POLICY, demand="projected").decide(
+            1, 900, 2, 100, 0, projected_us=duration, queued_tokens=queued
+        )
+
+
 def test_budget_shares_credit_preserves_fractions_and_never_partially_charges():
     bucket = SpeculativeBudget(POLICY)
     assert bucket.reserve(0, MIB)
@@ -98,3 +120,5 @@ def test_matched_caps_and_write_controls():
         assert policies["raw-" + name] == replace(policies[name], filter_writes=False)
     assert policies["client-open"].rate_mib_s is None
     assert all(arm.signal == "none" for arm in PolicyPlan(demand_only=True).arms())
+    extra = {a.name for a in PolicyPlan(projected=True).arms()} - policies.keys()
+    assert extra == {"shared-projected", "client-projected", "server-projected"}

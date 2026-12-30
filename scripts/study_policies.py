@@ -23,6 +23,9 @@ def main():
     parser.add_argument("--burst-mib", type=int, help="initial and maximum credit, default 320 MiB")
     parser.add_argument("--shared-mib", type=int, help="shared KV capacity, default 8192 MiB")
     parser.add_argument("--demand-only", action="store_true", help="omit both predictors")
+    parser.add_argument(
+        "--projected", action="store_true", help="also test live link and queue projections"
+    )
     parser.add_argument("--jobs", type=int, help="parallel simulator processes, default 1")
     parser.add_argument(
         "--summarize", type=Path, help="audit existing runs and rebuild reports offline"

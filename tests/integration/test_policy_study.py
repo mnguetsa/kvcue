@@ -76,16 +76,33 @@ def test_slow_device_declines_reads_during_inference(tmp_path):
     root = tmp_path / "slow"
     execute(
         root,
-        PolicyPlan(tokens=1024, spacing=24, device="sata_ssd", demand_only=True, requests=48),
+        PolicyPlan(
+            tokens=1024,
+            spacing=24,
+            device="sata_ssd",
+            demand_only=True,
+            projected=True,
+            requests=48,
+        ),
         2,
     )
-    assert "5 cold BLIS replays" in summarize(root)
+    assert "6 cold BLIS replays" in summarize(root)
     with (root / "results.csv").open(newline="") as src:
         rows = {r["arm"]: r for r in csv.DictReader(src)}
     assert int(rows["shared"]["demand_read_bytes"]) > 0
     assert int(rows["shared-adaptive"]["recompute_decisions"]) > 0
     assert int(rows["shared-adaptive"]["demand_read_bytes"]) == 0
     assert int(rows["shared"]["p95_us"]) > int(rows["shared-adaptive"]["p95_us"])
+    row = rows["shared-projected"]
+    assert int(row["recompute_decisions"]) > 0 and int(row["demand_read_bytes"]) == 0
+    path = root / row["run"] / "raw/policy.jsonl"
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    decision = next(e for e in events if e["op"] == "demand")
+    assert decision["projected_us"] > 0 and decision["queued_tokens"] >= 0
+    decision["overlap_us"] += 1
+    path.write_text("".join(json.dumps(e) + "\n" for e in events))
+    with pytest.raises(ValueError, match="invalid policy decision"):
+        summarize(root)
 
 
 def test_rejected_stores_are_not_duplicates(tmp_path):

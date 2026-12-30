@@ -46,6 +46,7 @@ class PolicyPlan:
     rate_mib_s: int = 256
     burst_mib: int = 320
     demand_only: bool = False
+    projected: bool = False
 
     def __post_init__(self):
         if (
@@ -69,7 +70,10 @@ class PolicyPlan:
                 for source in ("client", "server"):
                     arms.append(Arm(prefix + source + "-open", source, filtered))
                     arms.append(Arm(prefix + source, source, filtered, True))
-        for mode in ("adaptive", "recompute"):
+        modes = ["adaptive", "recompute"]
+        if self.projected:
+            modes.append("projected")
+        for mode in modes:
             for name in ("shared",) if self.demand_only else ("shared", "client", "server"):
                 signal = name if name != "shared" else "none"
                 arms.append(Arm(name + "-" + mode, signal, True, signal != "none", mode))
@@ -85,10 +89,10 @@ class PolicyPlan:
     def inputs(self, seed: int):
         return workload(seed, self.requests, self.tokens, self.spacing, self.profile)
 
-    def manifest(self):
+    def manifest(self, version: str = POLICY_VERSION):
         fixed = settings()
         del fixed["policies"]
-        return {**fixed, "io_version": POLICY_VERSION, "arms": [asdict(a) for a in self.arms()]}
+        return {**fixed, "io_version": version, "arms": [asdict(a) for a in self.arms()]}
 
 
 def execute(root: Path, plan: PolicyPlan, jobs: int = 1):

@@ -121,6 +121,32 @@ for every dispatched copy, including expired transfers. The rate cap
 does not throttle demand reads or writes. All three mechanisms apply
 only when the study explicitly supplies an I/O policy.
 
+The optional [projected policy](policies.md#final-demand-decision)
+uses a private copy of BLIS link state to price the new read and staging
+step. BLIS also reports outstanding prompt tokens from other requests.
+Python credits possible overlap up to the estimated cost of one candidate
+prefix. The original modes and their default study remain reproducible.
+
+## Decision 007 · Separate CPU validation from serving
+
+The [CPU validation](hardware.md) spawns two isolated workers in sequence.
+They exchange serialized prefix KV through a local temporary directory.
+The receiver compares restored inference with full prefill from the same
+token IDs. Optional packages live in a separate environment so the BLIS
+runner stays independent of PyTorch and model downloads.
+
+## Decision 008 · Test the value of hints with fixed serving infrastructure
+
+The [live experiment](serving.md) puts hint admission in KVCue, demand
+routing in NVIDIA Dynamo, inference in vLLM and tiered storage in LMCache.
+A completed host prefetch, a router match and an actual reduction in
+prompt computation are three separate observations. The driver fixes the
+target of advance reads, holds routing constant across arms and uses the
+same shared storage and budgets for the two predictors. Recreating the
+container between arms isolates cache state. The [launcher](serving-deploy.md)
+requires dedicated hardware. The test servers exercise HTTP contracts
+without providing hardware measurements.
+
 ## How to change the system
 
 ```text
@@ -155,6 +181,20 @@ src/kvcue/
     blis_policy.py       Check write membership and answer demand probes
   cache/
     shared.py            In-memory KV directory and bounded LRU storage
+  validation/
+    transport.py         Versioned frame and expected prefix identity
+    cpu.py               KV extraction, restoration and output comparison
+    benchmark.py         Worker roles and timing boundaries
+  serving/
+    plan.py              Matched demand, pressure and hint schedules
+    probes.py            Placement, cache transfer and isolation checks
+    dynamo.py            Streaming completions and route metadata
+    lmcache.py           Asynchronous MP host prefetch and polling
+    run.py               Independent demand, pressure and prefetch pools
+    metrics.py           Per-worker engine and cache metrics
+    report.py            Evidence checks and matched comparisons
+configs/serving/         Paired GPU workload settings
+scripts/serving/         Dedicated-host launcher and study orchestration
 configs/blis/            Versioned scenario and routing configuration
 configs/diagnostics/     Sensitivity controls for the pinned simulator
 configs/traces/          Small controlled experiments
@@ -173,10 +213,10 @@ To retire a tool, remove its CLI wiring, adapter, config, setup and integration
 tests. Keep trace generation and metrics independent of external packages.
 A change in measurement semantics needs a new protocol version.
 
-## Planned extensions
+## Hardware roadmap
 
 | Milestone | Where the change belongs | What to verify |
 | --- | --- | --- |
-| 5 · Experiments | Extend `experiments/` with sweeps and analysis | Matched traces, resource budgets and uncertainty |
-| 6 · Tensor validation | Add a separate CPU validation adapter and optional dependencies | Restored model output matches the reference within tolerance |
-| 7 · Serving | Add a live serving adapter, with vLLM and LMCache as candidates | Distinguish observed wall time from simulated time |
+| 5 · Experiments | Frozen in `experiments/` | Matched traces, resource budgets and uncertainty |
+| 6 · Tensor validation | CPU workers in `validation/` | Restored model output matches the reference within tolerance |
+| 7 · Serving | vLLM, Dynamo and LMCache driver in `serving/` | Measure incremental value of client hints under load on GPUs |

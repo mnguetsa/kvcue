@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from statistics import mean
 
+from kvcue.adapters.blis_policy import POLICY_VERSION
 from kvcue.adapters.blis_storage import MIB
 from kvcue.experiments.paired import paired_plot
 from kvcue.experiments.policy_audit import collect
@@ -154,8 +155,9 @@ def render(plan: PolicyPlan, records: list[dict]) -> tuple[str, str]:
     for base in ("shared",) if plan.demand_only else ("shared", "client", "server"):
         adaptive = base + "-adaptive"
         recompute = base + "-recompute"
-        charts.append((base, delta(adaptive, base, "p95_us"), delta(recompute, base, "p95_us")))
-        for arm in (base, adaptive, recompute):
+        alt = base + "-projected" if plan.projected else recompute
+        charts.append((base, delta(adaptive, base, "p95_us"), delta(alt, base, "p95_us")))
+        for arm in [base, adaptive, recompute] + ([alt] if plan.projected else []):
             choices.append(
                 [
                     arm,
@@ -173,7 +175,13 @@ def render(plan: PolicyPlan, records: list[dict]) -> tuple[str, str]:
         choices,
     )
     lines += [
-        "Auto uses the time estimate. Skip declines every new demand read from shared storage.",
+        (
+            "Auto uses flow counts. Live projects the remaining transfers and credits "
+            "overlap with queued prompt work, capped at one prefix."
+            if plan.projected
+            else "Auto uses the time estimate. "
+            "Skip declines every new demand read from shared storage."
+        ),
         "",
         "![Paired p95 changes for demand decisions](paired.svg)",
         "",
@@ -211,7 +219,7 @@ def render(plan: PolicyPlan, records: list[dict]) -> tuple[str, str]:
     plot = paired_plot(
         charts,
         "ms",
-        labels=("Auto", "Skip"),
+        labels=("Auto", "Live" if plan.projected else "Skip"),
         heading="Demand decisions vs normal retrieval · change in p95 TTFT",
     )
     return "\n".join(lines), plot
@@ -220,9 +228,12 @@ def render(plan: PolicyPlan, records: list[dict]) -> tuple[str, str]:
 def summarize(root: Path) -> str:
     saved = json.loads((root / "plan.json").read_text(encoding="utf-8"))
     plan = PolicyPlan(**{**saved["plan"], "seeds": tuple(saved["plan"]["seeds"])})
-    if any(saved.get(k) != v for k, v in plan.manifest().items()):
+    version = saved["io_version"]
+    if version != POLICY_VERSION and (version != "kvcue-policy-v1" or plan.projected):
+        raise ValueError("incompatible I/O policy extension")
+    if any(saved.get(k) != v for k, v in plan.manifest(version).items()):
         raise ValueError("incompatible I/O study plan")
-    records = collect(root, plan)
+    records = collect(root, plan, version)
     report, plot = render(plan, records)
     with (root / "results.csv").open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=records[0])

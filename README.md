@@ -7,9 +7,12 @@ conversation is about to resume. KVCue explores whether a serving system can
 use that time to load the conversation’s key–value (KV) cache onto a worker
 before the user presses Send.
 
-**Milestone 5 experiments are underway on CPU.** Multiple clients can send
-hints to a Python gateway before their final prompts arrive. Two simulated
-vLLM workers share bounded KV storage for two reasons.
+**[Milestone 7](docs/serving.md) has a two-worker experiment driver.
+Live GPU results are pending.** The simulator study is frozen.
+[Milestone 6](docs/hardware.md) verified KV reuse between two CPU
+processes with Qwen3-0.6B. In the simulator, multiple clients send
+hints to a Python gateway before their final prompts arrive. Two
+simulated vLLM workers share bounded KV storage for two reasons.
 
 - A different client can reuse a common, explicitly shared prefix, such as a
   public system prompt. Each client's private prefixes stay separate.
@@ -18,7 +21,7 @@ vLLM workers share bounded KV storage for two reasons.
 
 BLIS runs the embedded llm-d router. It balances active requests by default.
 The cache-aware policy also considers queue depth and local KV blocks.
-All timings are simulated.
+BLIS timings are simulated. The separate CPU test measures wall time.
 
 ## Run the baseline
 
@@ -181,12 +184,48 @@ routing alone. The p95 gain was 0.043 ms. On busy 512-token runs, capped
 hints increased p95. On slow SATA storage the dynamic policy correctly
 chose recomputation. On busy NVMe it sometimes gave up useful reads.
 
-The [runbook](docs/runbook.md#13-test-shared-io-policies) covers the
-controls, single-seed replay and all ten multi-seed studies.
+In the [final 190 replays](docs/policies.md#final-demand-decision),
+accounting for remaining transfers and queued prefill brought busy Gen4
+p95 down from 239.46 to 231.73 ms without hints. This matched normal
+retrieval. The [runbook](docs/runbook.md#13-test-shared-io-policies)
+covers the controls and reproduction commands.
+
+## Validate real KV on CPU
+
+With uv available, use the [hardware runbook](docs/runbook.md#14-validate-kv-on-cpu).
+Setup downloads the model once into a separate environment. BLIS is optional.
+
+```sh
+make setup-hardware
+make test-hardware
+make validate-cpu
+```
+
+The [first measurements](docs/hardware.md) reproduced eight greedy tokens
+and their logits at both prefix lengths. A 100 ms lead would have covered
+all six 128-token restores and none of the six 512-token restores on this
+machine. The CPU test measures the work a hint could hide. It does not
+test a live client or GPU serving stack.
+
+## Test Dynamo, vLLM and LMCache
+
+The [serving study](docs/serving.md) holds Dynamo routing fixed across
+four arms. It compares local KV, shared LMCache retrieval, a history-only
+predictor and client hints. Preview both scenarios locally with no GPU.
+
+```sh
+make test-serving
+make serving-plan
+```
+
+For real measurements, use the [GPU deployment guide](docs/serving-deploy.md)
+and [study commands](docs/runbook.md#15-run-the-two-worker-serving-experiment).
+The local tests use synthetic responses. The runner is research software
+for an isolated two-GPU host.
 
 ## Test the project
 
-Run `make check` with all four executables for lint, formatting and all tests,
+Run `make check` with all four executables for lint, formatting and simulator tests,
 or `make test-core` without BLIS. These use uv and the committed Python
 lockfile. If uv is missing, run `python3 -m venv .venv` then
 `.venv/bin/python -m pip install uv`.
@@ -202,6 +241,8 @@ lockfile. If uv is missing, run `python3 -m venv .venv` then
 | [Shared cache](src/kvcue/cache/shared.py) | Block identity, admission, LRU eviction and read validation |
 | [Python gateway](src/kvcue/gateway/) | Client signals, permission checks, admission, expiry, cancellation and readiness |
 | [Experiments](src/kvcue/experiments/) | Traffic generation, replay, validation, and metrics |
+| [Hardware validation](src/kvcue/validation/) | Tensor transport, numerical checks and CPU timing |
+| [Serving study](src/kvcue/serving/) | Live HTTP adapters, probes, open-loop traffic, counters and offline reporting |
 | [Reports](src/kvcue/experiments/reporting.py) | Terminal charts, Markdown output and comparisons |
 | [Tests](tests/) | Unit checks and end-to-end replay |
 
@@ -272,9 +313,9 @@ traffic intensity across experiments.
   bytes, evictions, and load imbalance. Estimate serving cost separately,
   including the cost of shared storage and transfers.
 
-## Next experiments
+## Roadmap
 
-The next proposed milestone 5 experiment tests whether accounting for
-remaining transfer time and queued prefill work improves demand decisions
-over the best fixed choice for each device. The [roadmap](PROJECT_CONTEXT.md#13-roadmap)
-covers tensor validation and optional GPU experiments.
+Run and review the GPU experiments first. Once the results are official,
+the [release roadmap](docs/release-roadmap.md) covers an installable,
+production-ready KVCue release candidate followed by repository cleanup
+and preservation of the research record.
