@@ -4,13 +4,15 @@
 
 KVCue is an independent systems research project. The first milestone is a GPU-free simulation.
 
-This document describes research objectives, constraints, and proposed experiments. Variants [A](docs/baseline.md), [B](docs/shared-cache.md), [C and B with client hints](docs/client-hints.md), [D1 and routing controls](docs/routing.md) and [D2–D3](docs/transfers.md) run on CPU with BLIS. Hardware measurements are pending.
+This document describes research objectives, constraints, and proposed experiments. Variants [A](docs/baseline.md), [B](docs/shared-cache.md), [C and B with client hints](docs/client-hints.md), [D1 and routing controls](docs/routing.md) and [D2–D3](docs/transfers.md) run on CPU with BLIS. The first [shared capacity sweep](docs/capacity.md) compares them under matched demand. Hardware measurements are pending.
 
 ## 1. Research question and objectives
 
 ### Confirmed research question
 
-> Can client-driven KV cache prefetching combined with shared external cache storage and cache-aware routing reduce tail latency and redundant computation in distributed LLM inference systems under constrained memory and network resources?
+> Under what workload and resource conditions does client-driven KV cache prefetching improve on cache-aware routing alone, and how can the serving system identify those conditions before it starts a transfer?
+
+Assess p95 and p99 time to first token, redundant prefill and resource use under constrained memory and bandwidth. Compare with both local and shared routing without hints. The latter isolates the incremental effect of advance reads. Include a history-only server predictor to test the value of client information.
 
 ### Primary objectives
 
@@ -426,7 +428,9 @@ Suggested engineering defaults:
 - [ ] Expose authenticated HTTP endpoints for live inference and prefetch.
 - [x] Implement [cache-aware routing](docs/routing.md) and bounded hint scheduling. Test deterministic placement, missing KV events, private prefixes, competing clients and busy workers.
 - [x] Implement [direct and adaptive transfers](docs/transfers.md). Verify real simulated block installation, link contention, authorization, expiry, cancellation and demand fallback against matched controls.
-- [ ] Run baseline/ablations and workload sweeps; analyze tail latency, redundant work, goodput and network/cache costs.
+- [x] Compare A–D3 and routing controls at [five shared capacities](docs/capacity.md) with paired seeds, transfer availability, incremental reuse, timing and traffic.
+- [x] Test [prefix lengths, sharing, repeated sessions and imperfect hints](docs/prefixes.md). Compare a history-only predictor and a calibrated speculative admission rule. Repeat the 512- and 1024-token comparisons on ten additional seeds.
+- [ ] Extend the study to workload and resource sweeps. Analyze tail latency, redundant work, sustainable goodput and network/cache costs.
 - [ ] Validate compatible KV serialization, transfer and resumed inference with a small CPU model.
 - [ ] Review related research and technical implementations; document novelty/limitations without unverified claims.
 - [ ] Optionally validate the simulation with approved GPU resources and a compatible serving engine.
@@ -458,4 +462,4 @@ Review primary papers/documentation for vLLM/PagedAttention, FlashAttention, LMC
 
 [LLM-Prefetch](https://ieeexplore.ieee.org/abstract/document/11477382) motivates explicit frontend signals. See the [experiment notes](docs/client-hints.md#relationship-to-llm-prefetch) for the published result, its scope and which comparisons KVCue measures independently.
 
-**Next step** — Milestone 5 extends the matched controls to A–D3. The [first dedicated read study](docs/transfers.md) found few eligible reads at the default storage budget. Sweep shared capacity, prefix reuse, memory, hint timing and traffic. Measure how often a usable prefix is present, incremental reuse, tail latency, prefill work, goodput, costs and uncertainty.
+**Next step** — Measure how much [duplicate write traffic](docs/prefixes.md#why-did-write-traffic-grow) can be prevented before transfer. Compare client and server prediction at equal speculative byte budgets with both routing controls. Then test a demand-time choice between retrieval and recomputation. Sustainable goodput, monetary cost and hardware validation remain open.

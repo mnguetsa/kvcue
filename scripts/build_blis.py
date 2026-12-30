@@ -49,8 +49,19 @@ def main() -> None:
     tools.mkdir(exist_ok=True)
     target = tools / ("blis-transfer" if args.transfer else "blis-shared" if shared else "blis")
     if target.exists():
-        verify(target, shared, args.transfer)
-        return
+        previous = (
+            args.transfer
+            and subprocess.check_output(
+                [target, "version", "--json"],
+                env={**os.environ, "KVCUE_TRANSFER_INFO": "1"},
+                text=True,
+            ).strip()
+            == "kvcue-transfer-v1"
+        )
+        verify(target, shared, args.transfer and not previous)
+        if not previous:
+            return
+        print(f"Upgrading legacy transfer extension to {TRANSFER_VERSION}")
     go = shutil.which(os.environ.get("GO", "go"))
     if not go:
         raise SystemExit("Install Go 1.27.4 to build BLIS or supply the matching executable.")
@@ -67,6 +78,11 @@ def main() -> None:
             if args.transfer:
                 subprocess.run(
                     ["git", "apply", patch.with_name("transfer.patch")], cwd=source, check=True
+                )
+                subprocess.run(
+                    [go, "test", "-mod=readonly", "./engines/vllm/core/kv", "-run", "TestKVCue"],
+                    cwd=source,
+                    check=True,
                 )
         subprocess.run(
             [go, "build", "-mod=readonly", "-trimpath", "-p", "4", "-o", binary, "."],

@@ -87,6 +87,10 @@ class Report:
             }[self.prefetch["mode"]]
             if policy != "cache-aware":
                 label = label.split(" · ", 1)[1]
+            if self.prefetch.get("signal_source") == "server":
+                label = "Server prediction · direct KV transfer"
+            if "recompute_us_per_block" in self.prefetch:
+                label += " with a prefill cost check"
         fault = f" · fault {s['fault']}" if s["fault"] != "none" else ""
         return (
             f"{label} · {s['host_mib']} MiB host/worker · "
@@ -151,7 +155,11 @@ class Report:
             p = self.prefetch
             lines += [
                 "",
-                _heading("Client hints · direct reads"),
+                _heading(
+                    "Server predictions · direct reads"
+                    if p.get("signal_source") == "server"
+                    else "Client hints · direct reads"
+                ),
                 f"{p['signals']} signals · {p['admitted']} reservations · "
                 f"{p['dispatched']} reads · {p['completed']} installed",
                 "Outcomes   " + "   ".join(f"{k} {v}" for k, v in sorted(p["outcomes"].items())),
@@ -163,6 +171,10 @@ class Report:
             ]
             if p["expected_lead_ms"] is not None:
                 lines.append(f"Admission assumes {p['expected_lead_ms']} ms of notice.")
+            if "recompute_us_per_block" in p:
+                lines.append(
+                    f"Prefill estimate {p['recompute_us_per_block']} µs per missing block."
+                )
         elif self.prefetch:
             p = self.prefetch
             lines += [

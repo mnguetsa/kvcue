@@ -33,6 +33,7 @@ def choose(
     *,
     adaptive: bool,
     budget_us: int,
+    recompute_us_per_block: int | None = None,
 ) -> Decision:
     """Rank live snapshots. The actual demand is routed separately by llm-d."""
     if not workers or blocks < 1:
@@ -62,6 +63,13 @@ def choose(
         reason = "unavailable"
     elif target.free < target.missing:
         reason = "worker_capacity"
+    elif recompute_us_per_block is not None:
+        # Compare link occupancy with the estimated prefill avoided. Demand
+        # still follows its normal path if we decline speculative work.
+        if cost >= budget_us:
+            reason = "short_lead"
+        elif cost >= target.missing * recompute_us_per_block:
+            reason = "read_cost"
     elif adaptive:
         # Keep one more prefix of headroom for incoming demand. Prefer an
         # existing copy if serving there adds at most one active request.

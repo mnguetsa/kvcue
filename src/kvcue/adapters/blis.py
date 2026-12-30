@@ -13,7 +13,7 @@ from kvcue.adapters.blis_storage import BRIDGE, SharedConfig, StorageBridge
 from kvcue.adapters.blis_transfer import TRANSFER_VERSION, TransferBridge
 from kvcue.contracts import Measurement, Result, Trace
 from kvcue.gateway.observations import ReadStats, observe
-from kvcue.gateway.signals import Gateway, Warmup, replay
+from kvcue.gateway.signals import Gateway, Limits, Warmup, replay
 
 REVISION = "e87bb7095c704e83b456f514bf3972ba26e976df"
 FIELDS = (
@@ -160,6 +160,9 @@ class BlisBackend:
     routing: Routing = Routing()
     preparation: str = "warmup"
     expected_lead_ms: int = 100
+    limits: Limits = Limits()
+    recompute_us_per_block: int | None = None
+    server_predictions: bool = False
 
     def __post_init__(self):
         if self.preparation not in ("warmup", "transfer", "adaptive"):
@@ -168,6 +171,12 @@ class BlisBackend:
             raise ValueError("direct transfers require --shared and --prefetch")
         if self.expected_lead_ms < 0:
             raise ValueError("expected lead time must be nonnegative")
+        if self.recompute_us_per_block is not None and (
+            self.preparation != "transfer" or self.recompute_us_per_block < 0
+        ):
+            raise ValueError("prefill estimates require direct reads and nonnegative time")
+        if self.server_predictions and self.preparation != "transfer":
+            raise ValueError("the server predictor requires direct reads")
 
     def run(self, trace: Trace, directory: Path) -> Measurement:
         if not self.binary.is_file():
@@ -188,7 +197,7 @@ class BlisBackend:
         (directory / "version.json").write_text(info, encoding="utf-8")
         for filename in ("scenario.yaml", "load-only.yaml"):
             shutil.copyfile(self.config / filename, directory / filename)
-        gateway = replay(trace) if self.prefetch else None
+        gateway = replay(trace, self.limits) if self.prefetch else None
         jobs = (
             gateway.warmups(len(trace.requests)) if gateway and self.preparation == "warmup" else {}
         )
@@ -216,7 +225,9 @@ class BlisBackend:
                     timeout=30,
                 )
                 if marker.strip() != TRANSFER_VERSION:
-                    raise ValueError("BLIS lacks direct KV transfers. Run 'make setup-transfer'.")
+                    raise ValueError(
+                        "BLIS lacks ordered KV transfer events. Run 'make setup-transfer'."
+                    )
                 bridge = TransferBridge(
                     self.shared,
                     clients,
@@ -224,6 +235,7 @@ class BlisBackend:
                     self.preparation,
                     POLICIES[self.routing.name],
                     self.expected_lead_ms,
+                    self.recompute_us_per_block,
                 )
                 transfer_end = bridge.prepare(directory)
             else:
@@ -287,6 +299,8 @@ class BlisBackend:
                 )
             if isinstance(bridge, TransferBridge):
                 measurement.metadata["prefetch"] = bridge.finish(trace, measurement.rows, directory)
+                if self.server_predictions:
+                    measurement.metadata["prefetch"]["signal_source"] = "server"
             elif gateway:
                 return _separate_work(trace, gateway, jobs, measurement, bridge, data, directory)
             return measurement

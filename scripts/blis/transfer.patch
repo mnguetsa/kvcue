@@ -53,7 +53,7 @@ index 3d81c3c..387296e 100644
 +}
 diff --git a/engines/vllm/core/connector/tiering/kvcue.go b/engines/vllm/core/connector/tiering/kvcue.go
 new file mode 100644
-index 0000000..902c5f5
+index 0000000..42d12ec
 --- /dev/null
 +++ b/engines/vllm/core/connector/tiering/kvcue.go
 @@ -0,0 +1,37 @@
@@ -76,7 +76,7 @@ index 0000000..902c5f5
 +
 +func init() {
 +	if os.Getenv("KVCUE_TRANSFER_INFO") == "1" {
-+		fmt.Println("kvcue-transfer-v1")
++		fmt.Println("kvcue-transfer-v2")
 +		os.Exit(0)
 +	}
 +}
@@ -96,7 +96,7 @@ index 0000000..902c5f5
 +func (t *FSTier) KVCueRoot() string { return t.cfg.RootDir }
 diff --git a/engines/vllm/core/kv/kvcue.go b/engines/vllm/core/kv/kvcue.go
 new file mode 100644
-index 0000000..3ae1a39
+index 0000000..8a7a6b8
 --- /dev/null
 +++ b/engines/vllm/core/kv/kvcue.go
 @@ -0,0 +1,49 @@
@@ -104,7 +104,8 @@ index 0000000..3ae1a39
 +
 +// KVCueInstall commits a direct read atomically on landing. A resident dependency
 +// evicted during I/O invalidates the plan. Demand retains priority over speculation.
-+// The caller forwards only this transaction's events, preserving pending batch events.
++// If an engine batch is pending, let its normal completion publish both sets of
++// events in order. A transfer can depend on a parent still in that batch.
 +func (p *Pool) KVCueInstall(hashes []BlockHash, fetched []bool, run StoredRun, width int) (int, []Event) {
 +	blocks := make([]*Block, len(hashes))
 +	var keep []*Block
@@ -129,11 +130,7 @@ index 0000000..3ae1a39
 +	if p.NumFree() < needed+len(keep) {
 +		return -1, nil
 +	}
-+	if p.events != nil {
-+		previous := *p.events
-+		*p.events = nil
-+		defer func() { *p.events = previous }()
-+	}
++	pending := p.events != nil && len(*p.events) > 0
 +	p.Touch(keep)
 +	fresh := p.New(needed)
 +	n := 0
@@ -147,6 +144,9 @@ index 0000000..3ae1a39
 +	}
 +	p.Free(keep)
 +	p.Free(fresh)
++	if pending {
++		return needed, nil
++	}
 +	return needed, p.TakeEvents()
 +}
 diff --git a/engines/vllm/core/vllm/kvcue.go b/engines/vllm/core/vllm/kvcue.go
@@ -325,4 +325,44 @@ index 0000000..7cfb140
 +		}
 +		tiering.KVCueCall(map[string]any{"op": "land", "request": c.ID, "now_us": at, "status": status, "installed": installed}, &struct{}{})
 +	})
++}
+diff --git a/engines/vllm/core/kv/kvcue_test.go b/engines/vllm/core/kv/kvcue_test.go
+new file mode 100644
+index 0000000..16b5b68
+--- /dev/null
++++ b/engines/vllm/core/kv/kvcue_test.go
+@@ -0,0 +1,34 @@
++package kv
++
++import "testing"
++
++func TestKVCuePublishAfterPendingParent(t *testing.T) {
++	p := NewPool(4, true)
++	p.EnableEvents()
++	hashes := []BlockHash{BlockHash("a"), BlockHash("b")}
++	run := StoredRun{Tokens: make([]int64, 8), NumPromptTokens: 8}
++	parent := p.New(1)
++	p.CacheFull(parent, hashes, 0, 1, run, 4)
++	n, early := p.KVCueInstall(hashes, []bool{false, true}, run, 4)
++	if n != 1 || len(early) != 0 {
++		t.Fatalf("published before parent: %d blocks, %v", n, early)
++	}
++	batch := p.TakeEvents()
++	if len(batch) != 2 || string(batch[0].Hashes[0]) != "a" ||
++		string(batch[1].Hashes[0]) != "b" || string(batch[1].Parent) != "a" {
++		t.Fatalf("expected parent then child, got %v", batch)
++	}
++	if len(p.TakeEvents()) != 0 {
++		t.Fatal("duplicate publication")
++	}
++}
++
++func TestKVCuePublishImmediatelyOnIdlePool(t *testing.T) {
++	p := NewPool(4, true)
++	p.EnableEvents()
++	run := StoredRun{Tokens: make([]int64, 4), NumPromptTokens: 4}
++	n, events := p.KVCueInstall([]BlockHash{BlockHash("a")}, []bool{true}, run, 4)
++	if n != 1 || len(events) != 1 || len(p.TakeEvents()) != 0 {
++		t.Fatalf("expected immediate publication of a single block, got %d %v", n, events)
++	}
 +}

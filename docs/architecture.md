@@ -112,6 +112,12 @@ src/kvcue/
     runner.py            Execute, validate and save a run
     metrics.py           Aggregate comparable outcomes
     reporting.py         Render terminal and Markdown reports and comparisons
+    capacity.py          Pair local and shared policies on one trace per seed
+    capacity_report.py   Validate replays and summarize capacity effects
+    prefix_workload.py   Vary client histories and generate server predictions
+    prefix_study.py      Configure length sweeps and calibrate prefill estimates
+    prefix_report.py     Verify matched inputs and compare all six policies
+    paired.py            Measure linked reuse and plot per-seed latency changes
   adapters/
     blis.py              Translate trace formats and invoke the binary
     blis_routing.py      Select worker scoring rules and verify decision logs

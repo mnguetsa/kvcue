@@ -50,6 +50,14 @@ and arrival times fixed.
    checks the actual prefix and can retrieve or recompute missing KV.
    The native request trace contains only demand in D2 and D3.
 
+The [prefix study](prefixes.md) exposed an event-ordering bug in the
+original BLIS extension. When the pool has pending events from an engine
+batch, version 2 appends the installation events to that batch so the
+router sees parent blocks before their children. On an idle pool, the
+installation publishes immediately. A block can therefore be installed
+before the router learns about it. The simulator patch includes tests
+for both paths. Run `make setup-transfer` to upgrade a version 1 build.
+
 The policy has no access to the actual future demand time. The replay
 engine uses the linked demand, cancellation or expiry as the cutoff for
 installation. For comparability with D1, gateway reservations are held to

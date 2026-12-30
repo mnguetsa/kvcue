@@ -58,3 +58,23 @@ def test_invalid_mode_or_missing_storage_fails_before_replay():
         BlisBackend(Path("unused"), Path("."), 2, prefetch=True, preparation="transfer")
     with pytest.raises(ValueError, match="unknown preparation"):
         BlisBackend(Path("unused"), Path("."), 2, preparation="unknown")
+
+
+def test_cost_check_uses_missing_blocks_link_competition_and_expected_lead():
+    def gate(worker, budget=99000):
+        return choose(
+            [worker],
+            16,
+            POLICIES["cache-aware"],
+            adaptive=False,
+            budget_us=budget,
+            recompute_us_per_block=500,
+        )
+
+    assert gate(EMPTY).reason == "transfer"
+    assert gate(replace(EMPTY, sharing=1)).reason == "read_cost"
+    assert gate(replace(EMPTY, missing=12, available=12)).reason == "read_cost"
+    assert gate(EMPTY, 6000).reason == "short_lead"
+    assert gate(CACHED).reason == "local"
+    assert gate(replace(EMPTY, available=15)).reason == "unavailable"
+    assert gate(replace(EMPTY, free=15)).reason == "worker_capacity"

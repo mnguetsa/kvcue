@@ -11,7 +11,7 @@ from kvcue.contracts import Result, Trace
 from kvcue.gateway.admission import Candidate, choose
 from kvcue.gateway.signals import Gateway
 
-TRANSFER_VERSION = "kvcue-transfer-v1"
+TRANSFER_VERSION = "kvcue-transfer-v2"
 
 
 class TransferBridge(StorageBridge):
@@ -23,12 +23,14 @@ class TransferBridge(StorageBridge):
         mode: str,
         weights: dict[str, int],
         expected_lead_ms: int,
+        recompute_us_per_block: int | None = None,
     ):
         super().__init__(config, clients)
         self.gateway = gateway
         self.mode = mode
         self.weights = weights
         self.expected_lead_ms = expected_lead_ms
+        self.recompute_us_per_block = recompute_us_per_block
         self.records: dict[str, dict] = {}
         self.pending: dict[str, int] = {}
 
@@ -82,8 +84,11 @@ class TransferBridge(StorageBridge):
             self.weights,
             adaptive=self.mode == "adaptive",
             budget_us=self.expected_lead_ms * 1000 - limits.dispatch_us,
+            recompute_us_per_block=self.recompute_us_per_block,
         )
         w = workers[decision.index]
+        if self.recompute_us_per_block is not None:
+            e["recompute_us"] = w.missing * self.recompute_us_per_block
         e.update(
             decision=decision.reason,
             worker=w.worker,
@@ -191,7 +196,14 @@ class TransferBridge(StorageBridge):
             mode=self.mode,
             version=TRANSFER_VERSION,
             limits=asdict(self.gateway.limits),
-            expected_lead_ms=self.expected_lead_ms if self.mode == "adaptive" else None,
+            expected_lead_ms=self.expected_lead_ms
+            if self.mode == "adaptive" or self.recompute_us_per_block is not None
+            else None,
+            **(
+                {"recompute_us_per_block": self.recompute_us_per_block}
+                if self.recompute_us_per_block is not None
+                else {}
+            ),
             signals=len(trace.hints),
             unique=len(events),
             clients=len({h.client_id for h in trace.hints}),

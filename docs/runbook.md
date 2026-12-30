@@ -6,7 +6,9 @@ budget, [test shared storage](#6-test-shared-storage),
 [send hints from multiple clients](#8-replay-client-hints) and
 [compare routing policies](#9-compare-routing-policies). See
 [section 10](#10-test-direct-kv-transfers) for dedicated transfers and
-adaptive admission.
+adaptive admission. [Section 11](#11-sweep-shared-cache-capacity) runs
+the milestone 5 capacity study. [Section 12](#12-test-prefix-length-and-client-signals)
+tests prefix length, traffic, reuse, signal quality and admission.
 
 Run the shell commands from the KVCue repository root in the **same terminal**
 (zsh or Bash). If you already have `.tools/blis`, start with the
@@ -478,6 +480,154 @@ produce a linked `report.md` and per-seed p95 changes in microseconds in
 workloads the study sets the expected notice to the configured lead for
 each scenario. Single CLI runs use a separate 100 ms estimate by default.
 See the [results and modeling limits](transfers.md).
+
+## 11. Sweep shared cache capacity
+
+Use the [transfer build](#10-test-direct-kv-transfers) for every policy.
+The [study command](../scripts/study_capacity.py) checks for that binary
+at `.tools/blis-transfer` or `KVCUE_BLIS_TRANSFER`. All processes run locally.
+
+```sh
+mkdir -p runs
+study=$(mktemp -d runs/capacity.XXXXXX)
+echo "$study"
+make capacity-study ARGS="--out $study/small --requests 50 --capacities-mib 512 1024"
+make capacity-study ARGS="--out $study/full --seeds 42 43 44 45 46 --jobs 2"
+```
+
+The small run checks the pipeline in 15 replays. Use the full command
+to reproduce the [five-seed results](capacity.md). It generated about
+354 MiB of files here. Each `--out` directory must be new. With no flags,
+`make capacity-study` runs seed 42 for all five sizes and writes 33
+replays under `runs/capacity-study/`.
+
+The full study generates one trace of 1,000 requests per seed. Eight
+clients send eligible hints 100 ms before demand to a two-worker system.
+Each seed runs A, A + routing and C once. It then runs B, B + hints,
+B + routing, D1, D2 and D3 at each shared budget of 512, 1024, 2048,
+4096 and 8192 MiB. This makes 165 cold replays. `--jobs 2` runs two
+independent simulators concurrently. It leaves the worker count and
+traffic in each simulation unchanged. The default is one process.
+
+### Read and verify the results
+
+```sh
+cat "$study/full/report.md"
+head -n 2 "$study/full/results.csv"
+pair="$study/full/seed-42/1024MiB"
+make report RUN="$pair/B+routing" COMPARE="$pair/D2"
+head -n 3 "$pair/D2/raw/hints.jsonl"
+```
+
+- **`report.md`** links every run. Compare D2 with B + routing in the
+  same row of the [results table](capacity.md#what-changes-when-hints-arrive-early)
+  to measure the effect of hinting. Compare D2 at two sizes to see the
+  effect of capacity. The summary checks the portable trace and the native
+  demand rows, excluding extra warm-up jobs, before reporting differences.
+- **`paired.svg`** shows p95 TTFT changes for direct and adaptive reads.
+  Each dot is one seed. Left of zero means faster than the same shared
+  store and router without hints. The diamond is the mean change.
+- **`results.csv`** has one row per replay. `shared_mib=0` means local-only.
+  Timing fields ending in `_us` use microseconds. `all_available` counts
+  targets missing blocks where the store could supply every missing one.
+  Divide by `needs_blocks` when positive. A policy can still skip the read.
+  `new_local_matches` counts matches where the control lacked a full local
+  prefix. `hint_delta_local_tokens` includes gains and losses on all demand.
+  The `tail_` fields describe the slowest 5% of each run, rounded up.
+- **`plan.json`** records the settings, policy definitions and environment.
+  The illustrative on-time rate counts completed requests with TTFT at
+  most 150 ms per simulated second from first arrival to last demand
+  completion. No deployment SLO or price is assumed.
+
+To recheck saved runs and regenerate just the Markdown, SVG and CSV,
+run the following command. It needs the complete directory tree and
+works without BLIS.
+
+```sh
+make capacity-study ARGS="--summarize $study/full"
+```
+
+## 12. Test prefix length and client signals
+
+Run `make setup-transfer` first. The command upgrades a recognized
+version 1 transfer extension after the new binary passes verification.
+The [version 2 patch](../scripts/blis/transfer.patch) preserves event
+order when a direct read lands during a model batch. A custom executable
+supplied through `KVCUE_BLIS_TRANSFER` must also support version 2.
+
+```sh
+make setup-transfer
+mkdir -p runs
+prefixes=$(mktemp -d runs/prefixes.XXXXXX)
+echo "$prefixes"
+make prefix-study ARGS="--out $prefixes/smoke --requests 48 --lengths 256 2048 --spacings 6"
+```
+
+The short command checks the pipeline. For the [research results](prefixes.md)
+run the two sweeps and the two follow-ups below. Each `--out` directory
+must be new. The [profile definitions](prefixes.md#sharing-and-signal-quality)
+explain how the study changes reuse, lead time, mistakes and cancellations.
+
+```sh
+make prefix-study ARGS="--out $prefixes/length --seeds 42 43 44 45 46 --jobs 2"
+make prefix-study ARGS="--out $prefixes/profiles --lengths 2048 --spacings 6 --profiles mixed private public sticky jitter wrong abandon combined --seeds 42 43 44 45 46 --jobs 2"
+make prefix-study ARGS="--out $prefixes/repeat-512 --lengths 512 --spacings 1 --seeds 47 48 49 50 51 52 53 54 55 56 --jobs 2"
+make prefix-study ARGS="--out $prefixes/repeat-1024 --lengths 1024 --spacings 6 --seeds 47 48 49 50 51 52 53 54 55 56 --jobs 2"
+```
+
+With no flags `make prefix-study` uses seed 42, 400 requests, prefix
+lengths 256, 512, 1024 and 2048, the mixed profile, arrival multipliers
+1 and 6, and an 8192 MiB shared store. It writes 48 replays and four
+isolated calibration runs to `runs/prefix-study/`. The script runs all
+combinations of the supplied lengths, spacings, profiles and seeds.
+Use `--shared-mib` for another shared budget. Prefixes must be multiples
+of 16 from 16 through 2048. `--jobs` sets local simulator concurrency.
+
+### Interpret a comparison
+
+```sh
+cat "$prefixes/length/report.md"
+head -n 2 "$prefixes/length/results.csv"
+case_dir="$prefixes/length/seed-42/mixed-1x/512tok"
+make report RUN="$case_dir/shared" COMPARE="$case_dir/direct"
+head -n 3 "$case_dir/cost/raw/hints.jsonl"
+cat "$prefixes/length/calibration/512/report.md"
+make prefix-study ARGS="--summarize $prefixes/length"
+```
+
+- **Read across one row** in `report.md`. Local versus Shared shows the
+  effect of the storage tiers. Shared versus Direct adds client reads.
+  Server replaces the client with a predictor. Adaptive and Cost apply
+  different checks before starting client reads.
+- **Look at `paired.svg`** for individual seed changes relative to Shared.
+  Left means faster. A dot near zero can hide large changes in traffic.
+  Compare the mean wait, mean TTFT and p99 with read and write volume.
+  Check first versus last quarter scheduling delays before interpreting
+  latency at high load.
+- **Compare Write MiB with Published MiB.** The simulator charges for
+  scheduling writes even when blocks are already present at completion.
+  In `raw/storage.jsonl`, inspect events with `op` equal to `store`.
+  When `accepted` equals `chunks`, the difference between `accepted` and
+  `written` counts duplicate blocks. Rejected blocks can also account for
+  a gap between scheduled and published bytes.
+- **Look at speculative reads and matches** to see how often prepared KV
+  served a request from another client or moved work to a shorter queue.
+  A local match shows reuse. The paired latency comparison measures
+  whether the overall workload benefited.
+- **Inspect `results.csv`** for per-run timings, preemptions, matches,
+  uncached tokens, forecast accuracy, cancelled reads and skipped work.
+  Divide `correct` by `linked` when positive to measure how often a signal
+  named the right prefix among signals linked to a request. This count
+  includes rejected signals. `vs_shared_us` is the policy's p95 minus
+  Shared p95 for the same workload. Negative values favor the policy.
+- **Inspect `raw/hints.jsonl`** for target choices. In Cost, `estimated_us`
+  is estimated read duration and `recompute_us` is the estimated prefill
+  work for missing blocks, based on the separate cold and warm calibration.
+- **Rebuild with `--summarize`** to check the study offline and regenerate
+  Markdown, CSV and SVG. The study checks the native demand rows separately
+  from each signal schedule. The general `make report ... COMPARE=...`
+  command requires identical signals too, so use the study report to
+  compare Server with Direct.
 
 ## Command reference
 

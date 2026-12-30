@@ -7,9 +7,9 @@ conversation is about to resume. KVCue explores whether a serving system can
 use that time to load the conversation’s key–value (KV) cache onto a worker
 before the user presses Send.
 
-**Milestones 1–4.2 run on CPU.** Multiple clients can send hints to a Python
-gateway before their final prompts arrive. Two simulated vLLM workers share
-bounded KV storage for two reasons.
+**Milestone 5 experiments are underway on CPU.** Multiple clients can send
+hints to a Python gateway before their final prompts arrive. Two simulated
+vLLM workers share bounded KV storage for two reasons.
 
 - A different client can reuse a common, explicitly shared prefix, such as a
   public system prompt. Each client's private prefixes stay separate.
@@ -118,9 +118,49 @@ make transfer-study
 
 In the busy-worker trace, a 40 MiB read finished before submission and
 reduced follow-up TTFT from 44.444 to 37.064 ms. Across five sustained
-workloads, neither direct policy consistently reduced p95. The
+workloads at 512 MiB, neither direct policy consistently reduced p95. The
 [runbook](docs/runbook.md#10-test-direct-kv-transfers) shows how to
 inspect an individual read and reproduce the comparisons.
+
+## Sweep shared cache capacity
+
+With the transfer build above, run one seed across 512 MiB, 1 GiB, 2 GiB,
+4 GiB and 8 GiB. See `runs/capacity-study/report.md` for the comparisons.
+
+```sh
+make capacity-study
+```
+
+In the [five-seed study](docs/capacity.md), direct reads reduced p95
+TTFT at every tested size from 1 to 8 GiB compared with cache-aware
+routing at the same size with hints off. At 1 GiB, mean p95 fell from
+154.971 to 143.432 ms. Local-only cache-aware routing was fastest overall
+at 89.373 ms. The [runbook](docs/runbook.md#11-sweep-shared-cache-capacity)
+shows how to reproduce all 165 runs and inspect the paired results.
+
+## When do client hints help?
+
+The [prefix study](docs/prefixes.md) varies prefix length, traffic, sharing,
+repeat visits and signal quality. It compares client hints with an
+arrival predictor that only sees past requests. Run the default sweep
+with the current transfer extension.
+
+```sh
+make setup-transfer
+make prefix-study
+```
+
+At 512 tokens, a follow-up test on ten new seeds measured mean p95 TTFT
+of **298.59 ms** with local routing, **225.67 ms** with shared routing
+and **222.96 ms** with direct client prefetch. Most of the gain came from
+shared caching. Direct prefetch increased read volume by 34% over shared
+routing alone. At 1,024 tokens and one sixth the request rate, direct
+prefetch reduced mean TTFT by 18.5% and p99 by 6.7% relative to shared
+routing, but p95 barely changed and write volume rose by 167%.
+[Duplicate writes](docs/prefixes.md#why-did-write-traffic-grow) accounted
+for 63% of the direct policy's scheduled write bytes in that case.
+The [runbook](docs/runbook.md#12-test-prefix-length-and-client-signals)
+explains the controls and how to inspect a particular decision.
 
 ## Test the project
 
@@ -149,7 +189,7 @@ measurement definitions.
 
 ## Research question
 
-> Can client-driven KV cache prefetching combined with shared external cache storage and cache-aware routing reduce tail latency and redundant computation in distributed LLM inference systems under constrained memory and network resources?
+> Under what workload and resource conditions does client-driven KV cache prefetching improve on cache-aware routing alone, and how can the serving system identify those conditions before it starts a transfer?
 
 The conversation history forms a shared prefix of successive prompts. A worker
 that already holds the KV blocks for that prefix may have a long queue. An idle
@@ -180,6 +220,7 @@ Replay the same seeded request trace across the variants and controls.
 | Variant | Cache access | Action on client hint | Routing |
 | --- | --- | --- | --- |
 | A · Local baseline | Each worker reuses its own KV blocks | None | Ordinary load balancing |
+| A + routing | Local blocks only | None | Weigh active requests, queue depth and local prefix coverage |
 | B · Shared cache | Workers can also fetch shared blocks on demand | None | Same as A |
 | C · Local preparation | Local blocks only | Warm the known prefix with one output token | Same as A |
 | B + hints | Local and shared blocks | Warm the prefix with shared retrieval enabled | Same as A |
@@ -209,8 +250,9 @@ traffic intensity across experiments.
   bytes, evictions, and load imbalance. Estimate serving cost separately,
   including the cost of shared storage and transfers.
 
-## Next milestone
+## Next experiments
 
-Milestone 5 will test when early hints pay off across workloads and resource
-budgets. The [roadmap](PROJECT_CONTEXT.md#13-roadmap) covers the experimental
-matrix, tensor validation and optional GPU experiments.
+The next proposed milestone 5 experiment tests how many duplicate writes
+can be avoided and compares client and server prediction under the same
+speculative byte budget. The [roadmap](PROJECT_CONTEXT.md#13-roadmap)
+covers tensor validation and optional GPU experiments.

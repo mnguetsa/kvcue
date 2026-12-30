@@ -2,7 +2,7 @@ UV ?= $(if $(wildcard .venv/bin/uv),.venv/bin/uv,uv)
 UV_RUN = $(UV) run --locked --no-editable
 export PYTHONPATH := $(CURDIR)/src
 
-.PHONY: help setup-blis setup-shared setup-transfer baseline shared prefetch hint-study routing-study transfer-study report diagnose-ttft test test-core check
+.PHONY: help setup-blis setup-shared setup-transfer baseline shared prefetch hint-study routing-study transfer-study capacity-study prefix-study report diagnose-ttft test test-core check
 help:
 	@echo 'See docs/runbook.md for setup, examples, and troubleshooting.'
 	@echo 'make setup-blis Build the pinned external BLIS executable'
@@ -14,6 +14,8 @@ help:
 	@echo 'make hint-study Compare local and shared preparation across both hint fixtures'
 	@echo 'make routing-study Compare routing policies with hints off and on'
 	@echo 'make transfer-study Compare routing alone, warm-ups, direct and adaptive reads'
+	@echo 'make capacity-study Compare matched policies across shared cache sizes'
+	@echo 'make prefix-study Test prefix length, traffic, reuse and signal quality'
 	@echo 'Use ARGS="--routing cache-aware" with baseline, shared or prefetch for locality.'
 	@echo 'make report     Read a saved RUN=runs/example and optionally COMPARE=runs/other'
 	@echo 'make diagnose-ttft  Replay TTFT controls. Optional ARGS="--seeds 42 43"'
@@ -48,6 +50,12 @@ routing-study:
 
 transfer-study:
 	@python3 scripts/study_transfers.py $(ARGS)
+
+capacity-study:
+	@python3 scripts/study_capacity.py $(ARGS)
+
+prefix-study:
+	@python3 scripts/study_prefixes.py $(ARGS)
 
 report:
 	@python3 -m kvcue.report $(if $(RUN),"$(RUN)") $(if $(COMPARE),--compare "$(COMPARE)")
