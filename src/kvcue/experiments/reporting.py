@@ -151,6 +151,22 @@ class Report:
             lines += ["", "No completed requests. Latency and cache reuse are unavailable."]
         if self.shared:
             lines += self._storage()
+        if io := self.summary["backend"].get("io_policy"):
+            lines += [
+                "",
+                _heading("Shared I/O policy"),
+                f"Write filtering {'on' if io['filter_writes'] else 'off'} · "
+                f"{_mib(io['skipped_bytes'])} skipped before scheduling",
+                f"Demand {io['demand']} · {io['fetch_decisions']} fetch decisions · "
+                f"{io['recompute_decisions']} recompute decisions",
+                f"Prefill estimate {io['prefill_us_per_block']} µs per block. "
+                "See raw/policy.jsonl for decisions.",
+            ]
+            if io["rate_mib_s"] is not None:
+                lines.append(
+                    f"Speculative cap {io['rate_mib_s']} MiB/s · burst {io['burst_mib']} MiB · "
+                    f"{_mib(io['speculative_bytes'])} charged"
+                )
         if self.prefetch.get("mode"):
             p = self.prefetch
             lines += [

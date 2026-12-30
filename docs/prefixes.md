@@ -222,8 +222,7 @@ This rule only governs speculation. Normal demand can still fetch KV.
   small, and a 400-request p99 depends on a handful of observations.
   Treat these as workload-specific results. Serving cost is unmeasured.
 
-**Next test.** Check membership before scheduling shared writes, and
-measure how many duplicate transfers this prevents. Compare Direct and
-Server under the same speculative byte budget with this check both on
-and off. Track queueing and the latency of requests without hints as
-well. Then test a demand-time choice between retrieval and recomputation.
+**Follow-up.** The [I/O policy study](policies.md) checks membership
+before scheduling shared writes, compares client and server prediction
+under equal bandwidth limits and tests retrieval versus recomputation
+when the final request arrives.

@@ -96,6 +96,31 @@ The [transfer study](transfers.md) compares this path with the original
 one-token warm-up and with hints disabled. All four arms can run on the
 same extended executable. The two older executables remain unchanged.
 
+## Decision 006 · Decide before shared transfers start
+
+The [I/O study](policies.md) uses a separate `.tools/blis-policy` binary.
+The [additional patch](../scripts/blis/policy.patch) supplies two
+callbacks on the existing private socket. Python makes the decisions.
+
+1. **Write.** Before BLIS pins host chunks and registers a filesystem
+   transfer, the directory checks the proposed keys. The filtered path
+   submits only missing blocks. It retains key order. A fully redundant
+   job takes no link time. A partial write can still race another writer.
+   The lookup leaves LRU order unchanged.
+2. **Read at demand.** Local and host hits keep their usual path. At
+   the first resolved shared hit that would start a new promotion, BLIS
+   prices the shared and host copies and reports current competition on
+   each link. A refusal returns a miss to the scheduler so normal prefill
+   can proceed. The decision holds through retries. The estimate can
+   differ from the final payload as further lookups resolve.
+
+For **advance reads**, Python charges a single token bucket across both
+workers after availability, duplicate and concurrency checks. The bucket
+is independent of the BLIS link model. The link still handles contention
+for every dispatched copy, including expired transfers. The rate cap
+does not throttle demand reads or writes. All three mechanisms apply
+only when the study explicitly supplies an I/O policy.
+
 ## How to change the system
 
 ```text
@@ -106,6 +131,7 @@ src/kvcue/
   gateway/
     signals.py           Client-scoped admission, cancellation and replay
     admission.py         Choose a direct target and decide whether to read
+    io_policy.py         Budget speculative bytes and price demand reads
     observations.py      Reconcile preparation, demand and worker backlog
   experiments/
     workload.py          Generate or reload a versioned trace
@@ -117,12 +143,16 @@ src/kvcue/
     prefix_workload.py   Vary client histories and generate server predictions
     prefix_study.py      Configure length sweeps and calibrate prefill estimates
     prefix_report.py     Verify matched inputs and compare all six policies
+    policy_study.py      Pair write, prediction and demand controls
+    policy_audit.py      Reconcile decisions with transfer and request logs
+    policy_report.py     Compare traffic, latency and demand choices
     paired.py            Measure linked reuse and plot per-seed latency changes
   adapters/
     blis.py              Translate trace formats and invoke the binary
     blis_routing.py      Select worker scoring rules and verify decision logs
     blis_storage.py      Apply the B configuration and handle storage callbacks
     blis_transfer.py     Connect hint events, storage lookups and direct reads
+    blis_policy.py       Check write membership and answer demand probes
   cache/
     shared.py            In-memory KV directory and bounded LRU storage
 configs/blis/            Versioned scenario and routing configuration

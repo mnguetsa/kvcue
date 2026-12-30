@@ -162,9 +162,31 @@ for 63% of the direct policy's scheduled write bytes in that case.
 The [runbook](docs/runbook.md#12-test-prefix-length-and-client-signals)
 explains the controls and how to inspect a particular decision.
 
+## Reducing shared traffic
+
+The [I/O policy study](docs/policies.md) tests three decisions. It checks
+which KV blocks are already published before scheduling a write, gives
+client hints and server predictions equal bandwidth limits, and compares
+remote retrieval with recomputation at request time.
+
+```sh
+make setup-policy
+make policy-study
+```
+
+At 1,024 tokens and lighter traffic, filtering reduced scheduled writes
+by **63.1%** for unrestricted client prefetch. With a 256 MiB/s limit,
+client hints cut mean TTFT from **74.16 to 68.91 ms** relative to shared
+routing alone. The p95 gain was 0.043 ms. On busy 512-token runs, capped
+hints increased p95. On slow SATA storage the dynamic policy correctly
+chose recomputation. On busy NVMe it sometimes gave up useful reads.
+
+The [runbook](docs/runbook.md#13-test-shared-io-policies) covers the
+controls, single-seed replay and all ten multi-seed studies.
+
 ## Test the project
 
-Run `make check` with all three executables for lint, formatting and all tests,
+Run `make check` with all four executables for lint, formatting and all tests,
 or `make test-core` without BLIS. These use uv and the committed Python
 lockfile. If uv is missing, run `python3 -m venv .venv` then
 `.venv/bin/python -m pip install uv`.
@@ -252,7 +274,7 @@ traffic intensity across experiments.
 
 ## Next experiments
 
-The next proposed milestone 5 experiment tests how many duplicate writes
-can be avoided and compares client and server prediction under the same
-speculative byte budget. The [roadmap](PROJECT_CONTEXT.md#13-roadmap)
+The next proposed milestone 5 experiment tests whether accounting for
+remaining transfer time and queued prefill work improves demand decisions
+over the best fixed choice for each device. The [roadmap](PROJECT_CONTEXT.md#13-roadmap)
 covers tensor validation and optional GPU experiments.

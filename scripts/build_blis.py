@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from kvcue.adapters.blis import REVISION
+from kvcue.adapters.blis_policy import POLICY_VERSION
 from kvcue.adapters.blis_storage import BRIDGE
 from kvcue.adapters.blis_transfer import TRANSFER_VERSION
 
@@ -16,7 +17,7 @@ URL = "https://github.com/inference-sim/inference-sim.git"
 TAG = "v0.26.3"
 
 
-def verify(path: Path, shared: bool, transfer: bool = False) -> None:
+def verify(path: Path, shared: bool, transfer: bool = False, policy: bool = False) -> None:
     version = json.loads(subprocess.check_output([path, "version", "--json"]))["inference_sim"]
     if REVISION not in version:
         raise SystemExit(f"BLIS at {path} is {version}. Expected {TAG} at {REVISION}.")
@@ -32,10 +33,17 @@ def verify(path: Path, shared: bool, transfer: bool = False) -> None:
         )
         if info.strip() != TRANSFER_VERSION:
             raise SystemExit(f"{path} lacks the KVCue direct transfer extension.")
+    if policy:
+        info = subprocess.check_output(
+            [path, "version", "--json"], env={**os.environ, "KVCUE_POLICY_INFO": "1"}, text=True
+        )
+        if info.strip() != POLICY_VERSION:
+            raise SystemExit(f"{path} lacks the KVCue I/O policy extension.")
     print(
         f"Verified BLIS {version}"
         + (f" with {BRIDGE}" if shared else "")
         + (f" and {TRANSFER_VERSION}" if transfer else "")
+        + (f" and {POLICY_VERSION}" if policy else "")
     )
 
 
@@ -43,11 +51,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shared", action="store_true", help="build the variant B storage bridge")
     parser.add_argument("--transfer", action="store_true", help="build direct KV transfers")
+    parser.add_argument("--policy", action="store_true", help="build I/O policy callbacks")
     args = parser.parse_args()
+    args.transfer |= args.policy
     shared = args.shared or args.transfer
     tools = Path(".tools").resolve()
     tools.mkdir(exist_ok=True)
     target = tools / ("blis-transfer" if args.transfer else "blis-shared" if shared else "blis")
+    if args.policy:
+        target = tools / "blis-policy"
     if target.exists():
         previous = (
             args.transfer
@@ -58,7 +70,7 @@ def main() -> None:
             ).strip()
             == "kvcue-transfer-v1"
         )
-        verify(target, shared, args.transfer and not previous)
+        verify(target, shared, args.transfer and not previous, args.policy)
         if not previous:
             return
         print(f"Upgrading legacy transfer extension to {TRANSFER_VERSION}")
@@ -79,8 +91,14 @@ def main() -> None:
                 subprocess.run(
                     ["git", "apply", patch.with_name("transfer.patch")], cwd=source, check=True
                 )
+                packages = ["./engines/vllm/core/kv"]
+                if args.policy:
+                    subprocess.run(
+                        ["git", "apply", patch.with_name("policy.patch")], cwd=source, check=True
+                    )
+                    packages.append("./engines/vllm/core/connector/tiering")
                 subprocess.run(
-                    [go, "test", "-mod=readonly", "./engines/vllm/core/kv", "-run", "TestKVCue"],
+                    [go, "test", "-mod=readonly", *packages, "-run", "TestKVCue"],
                     cwd=source,
                     check=True,
                 )
@@ -89,7 +107,7 @@ def main() -> None:
             cwd=source,
             check=True,
         )
-        verify(binary, shared, args.transfer)
+        verify(binary, shared, args.transfer, args.policy)
         binary.replace(target)
 
 

@@ -113,8 +113,11 @@ class TransferBridge(StorageBridge):
         ):
             e["decision"] = "in_flight_limit"
             return -1
-        self.pending[job] = w.missing * width
         e.update(requested_bytes=w.missing * msg["block_bytes"])
+        if self.policy and not self.policy.budget.reserve(msg["now_us"], e["requested_bytes"]):
+            e["decision"] = "bandwidth"
+            return -1
+        self.pending[job] = w.missing * width
         return decision.index
 
     def handle(self, msg: dict) -> tuple[dict, dict | None]:

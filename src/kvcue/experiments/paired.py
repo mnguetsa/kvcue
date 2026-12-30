@@ -138,12 +138,18 @@ def measure(report: Report, path: Path, control: Report | None) -> dict:
     }
 
 
-def paired_plot(cases: list[tuple[str, list[float], list[float]]], unit: str) -> str:
-    """Compare direct and adaptive client reads with the matched shared router."""
+def paired_plot(
+    cases: list[tuple[str, list[float], list[float]]],
+    unit: str,
+    *,
+    labels: tuple[str, str] = ("D2", "D3"),
+    heading: str = "Effect of advance reads on p95 TTFT",
+) -> str:
+    """Plot two series of paired changes against a common control in each row."""
     series = []
-    for label, direct, adaptive in cases:
-        series.append((label, "D2", "#006e74", direct))
-        series.append((label, "D3", "#944218", adaptive))
+    for label, first, second in cases:
+        series.append((label, escape(labels[0]), "#006e74", first))
+        series.append((label, escape(labels[1]), "#944218", second))
     bound = max(1, max(abs(value) for *_, values in series for value in values))
 
     def x(ms):
@@ -154,10 +160,10 @@ def paired_plot(cases: list[tuple[str, list[float], list[float]]], unit: str) ->
         f'<svg xmlns="http://www.w3.org/2000/svg" width="840" height="{bottom + 44}" '
         f'viewBox="0 0 840 {bottom + 44}" '
         'font-family="system-ui,sans-serif" fill="#192d43" font-size="14">',
-        "<title>Change in simulated p95 TTFT versus cache-aware routing without hints</title>",
+        f"<title>{escape(heading)} ({escape(unit)})</title>",
         '<rect width="100%" height="100%" fill="#ffffff"/>',
         '<text x="20" y="29" font-size="19" font-weight="bold">'
-        f"Effect of advance reads on p95 TTFT ({unit})</text>",
+        f"{escape(heading)} ({escape(unit)})</text>",
         '<text x="20" y="54">Dots show paired seeds. Diamonds show the mean. '
         "Each comparison uses the same storage budget.</text>",
         '<text x="205" y="85" fill="#006e74">← Faster</text>',

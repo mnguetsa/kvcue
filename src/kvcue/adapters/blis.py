@@ -8,10 +8,12 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from kvcue.adapters.blis_policy import POLICY_VERSION, PolicyBridge
 from kvcue.adapters.blis_routing import POLICIES, Routing, explain_routes
 from kvcue.adapters.blis_storage import BRIDGE, SharedConfig, StorageBridge
 from kvcue.adapters.blis_transfer import TRANSFER_VERSION, TransferBridge
 from kvcue.contracts import Measurement, Result, Trace
+from kvcue.gateway.io_policy import IOPolicy
 from kvcue.gateway.observations import ReadStats, observe
 from kvcue.gateway.signals import Gateway, Limits, Warmup, replay
 
@@ -163,6 +165,7 @@ class BlisBackend:
     limits: Limits = Limits()
     recompute_us_per_block: int | None = None
     server_predictions: bool = False
+    io_policy: IOPolicy | None = None
 
     def __post_init__(self):
         if self.preparation not in ("warmup", "transfer", "adaptive"):
@@ -177,6 +180,14 @@ class BlisBackend:
             raise ValueError("prefill estimates require direct reads and nonnegative time")
         if self.server_predictions and self.preparation != "transfer":
             raise ValueError("the server predictor requires direct reads")
+        if self.io_policy and (
+            not self.shared
+            or self.shared.fault != "none"
+            or (self.prefetch and self.preparation != "transfer")
+        ):
+            raise ValueError(
+                "I/O policies require healthy shared storage and optional direct reads"
+            )
 
     def run(self, trace: Trace, directory: Path) -> Measurement:
         if not self.binary.is_file():
@@ -240,6 +251,16 @@ class BlisBackend:
                 transfer_end = bridge.prepare(directory)
             else:
                 bridge = StorageBridge(self.shared, clients)
+            if self.io_policy:
+                marker = subprocess.check_output(
+                    [binary, "version", "--json"],
+                    env={**os.environ, "KVCUE_POLICY_INFO": "1"},
+                    text=True,
+                    timeout=30,
+                )
+                if marker.strip() != POLICY_VERSION:
+                    raise ValueError("BLIS lacks policy callbacks. Run 'make setup-policy'.")
+                bridge.policy = PolicyBridge(self.io_policy)
         scenario = self.routing.prepare(
             self.config, directory, "shared.yaml" if bridge else "scenario.yaml"
         )
@@ -303,6 +324,9 @@ class BlisBackend:
                     measurement.metadata["prefetch"]["signal_source"] = "server"
             elif gateway:
                 return _separate_work(trace, gateway, jobs, measurement, bridge, data, directory)
+            if bridge and bridge.policy:
+                spent = measurement.metadata.get("prefetch", {}).get("read_bytes", 0)
+                measurement.metadata["io_policy"] = bridge.policy.finish(directory, spent)
             return measurement
         except (KeyError, TypeError) as exc:
             raise ValueError(f"unexpected BLIS result in {result}: {exc}") from exc

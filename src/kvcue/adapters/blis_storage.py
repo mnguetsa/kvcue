@@ -8,6 +8,7 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from kvcue.adapters.blis_policy import PolicyBridge
 from kvcue.cache.shared import Key, SharedCache
 
 MIB = 1024**2
@@ -55,6 +56,7 @@ class StorageBridge:
         self.read_bytes = Counter()
         self.cross_client_bytes = Counter()
         self.config = config
+        self.policy: PolicyBridge | None = None
         self.cache = SharedCache(config.shared_mib * MIB)
         self.block_bytes = None
         self.counts = dict.fromkeys(
@@ -78,6 +80,8 @@ class StorageBridge:
         )
 
     def handle(self, msg: dict) -> tuple[dict, dict | None]:
+        if self.policy and msg["op"] in ("write_check", "demand"):
+            return self.policy.handle(msg, self.cache), None
         keys = [Key(msg["model"], msg["root"], path) for path in msg["keys"] or ()]
         op, worker, size = msg["op"], msg["worker"], msg["block_bytes"]
         counts, cache = self.counts, self.cache
@@ -137,6 +141,8 @@ class StorageBridge:
         with parent, child, (directory / "storage.jsonl").open("w", encoding="utf-8") as events:
             fd = child.fileno()
             env = {**os.environ, "KVCUE_STORAGE_FD": str(fd)}
+            env["KVCUE_POLICY"] = "1" if self.policy else "0"
+            env["KVCUE_FILTER"] = "1" if self.policy and self.policy.config.filter_writes else "0"
             env.pop("KVCUE_TRANSFERS", None)
             if (directory / "transfers.json").is_file():
                 env["KVCUE_TRANSFERS"] = "transfers.json"

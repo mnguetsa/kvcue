@@ -9,6 +9,8 @@ budget, [test shared storage](#6-test-shared-storage),
 adaptive admission. [Section 11](#11-sweep-shared-cache-capacity) runs
 the milestone 5 capacity study. [Section 12](#12-test-prefix-length-and-client-signals)
 tests prefix length, traffic, reuse, signal quality and admission.
+[Section 13](#13-test-shared-io-policies) covers duplicate writes, equal
+bandwidth budgets and demand-time retrieval.
 
 Run the shell commands from the KVCue repository root in the **same terminal**
 (zsh or Bash). If you already have `.tools/blis`, start with the
@@ -629,6 +631,99 @@ make prefix-study ARGS="--summarize $prefixes/length"
   command requires identical signals too, so use the study report to
   compare Server with Direct.
 
+## 13. Test shared I/O policies
+
+Use `make setup-policy` once to build `.tools/blis-policy` on macOS or
+Linux. It includes the earlier storage and direct transfer extensions.
+The existing executables stay in place. To use a matching external
+binary, set `KVCUE_BLIS_POLICY` to its path. This target verifies the
+policy marker and runs native regression tests during a fresh build.
+
+### Start with one seed
+
+```sh
+make setup-policy
+mkdir -p runs
+study=$(mktemp -d runs/policies.XXXXXX)
+echo "$study"
+make policy-study ARGS="--out $study/smoke --requests 80 --jobs 2"
+cat "$study/smoke/report.md"
+```
+
+Choose a new `--out` directory for each experiment. With no arguments,
+`make policy-study` writes to `runs/policy-study`. It calibrates one
+worker, then runs 17 cold replays on the same 400 requests from seed 42.
+Defaults are the mixed profile, 1,024 prefix tokens, 6× arrival spacing,
+two workers, 8 GiB shared and NVMe Gen4 timing. `--jobs` controls the
+number of simulator processes on your machine.
+
+### Read the policy names
+
+| Name | What it tests |
+| --- | --- |
+| `local` | Cache-aware routing without shared storage |
+| `shared` | On-demand shared reads with write filtering and no hints |
+| `client` and `server` | Client hints and history-based predictions with equal speculative limits |
+| `raw-` prefix | Disable write filtering. Compare `raw-client` with `client` |
+| `-open` suffix | Remove the rate cap. Keep gateway limits and the simulated links |
+| `-adaptive` suffix | Compare fetching with recomputing at demand. The earlier D3 policy checks speculative reads instead |
+| `-recompute` suffix | Decline new shared reads at demand. Local KV, host hits and already prepared KV remain usable |
+
+With `--demand-only` the study runs five policies, covering local routing,
+both shared write modes and the two demand alternatives. To vary storage,
+use `--shared-mib` or `--device`. The rate in `--rate-mib-s` and initial
+credit in `--burst-mib` apply only to speculative reads. A burst smaller
+than a full read can prevent its dispatch even on an idle link.
+
+### Reproduce the measured results
+
+The following commands reproduce the [I/O study](policies.md) in ten
+directories. Run individual commands to inspect a subset. Keep the same
+terminal so `$study` points to the directory created above.
+
+```sh
+make policy-study ARGS="--out $study/long --seeds 47 48 49 50 51 52 53 54 55 56 --jobs 3"
+make policy-study ARGS="--out $study/busy --tokens 512 --spacing 1 --seeds 47 48 49 50 51 52 53 54 55 56 --jobs 3"
+make policy-study ARGS="--out $study/tight --rate-mib-s 64 --seeds 47 48 49 50 51 52 53 54 55 56 --jobs 3"
+
+for profile in mixed sticky combined; do
+  make policy-study ARGS="--out $study/fresh-$profile --profile $profile --seeds 57 58 59 60 61 --jobs 2"
+done
+
+for device in nvme_gen4 nvme_gen3 sata_ssd; do
+  make policy-study ARGS="--out $study/slow-$device --spacing 24 --device $device --demand-only --seeds 47 48 49 50 51 --jobs 2"
+done
+make policy-study ARGS="--out $study/gen3 --device nvme_gen3 --demand-only --seeds 47 48 49 50 51 --jobs 3"
+```
+
+### Trace one decision
+
+```sh
+case_dir="$study/long/seed-47"
+make report RUN="$case_dir/raw-client-open" COMPARE="$case_dir/client-open"
+head -n 2 "$case_dir/client/raw/hints.jsonl"
+grep -m 1 '"op": "write_check"' "$case_dir/client/raw/policy.jsonl"
+grep -m 1 '"op": "demand"' "$case_dir/client-adaptive/raw/policy.jsonl"
+make policy-study ARGS="--summarize $study/long"
+```
+
+- Read `report.md` across each paired comparison. Each time change is the
+  first policy minus the second. Parentheses count faster seeds. In
+  `paired.svg` each dot represents one seed and diamonds mark the mean.
+- Use `results.csv` for actual speculative bytes, demand bytes, uncached
+  tokens, latency without a linked client hint and early versus late
+  scheduling delays. Compare `client` with `server` in the study report
+  because the signal schedules differ.
+- In `raw/hints.jsonl`, `bandwidth` means the gateway lacked credit
+  for the whole read. In `raw/policy.jsonl`, a write check counts skipped
+  blocks. A demand event records the first size estimate and the two
+  time estimates. Match its `request` with `raw/storage.jsonl` to see
+  actual transfers. A later lookup can change the final block count.
+- `--summarize` reads the saved plan and calibration, checks matching
+  demand and routing, replays the budget, and reconciles policy events
+  with transfer logs before regenerating the report, CSV and SVG. It
+  works without a simulator.
+
 ## Command reference
 
 Run `make baseline ARGS="--help"` to see all flags. You can also invoke
@@ -678,7 +773,7 @@ may download development dependencies.
 | Command | What it checks |
 | --- | --- |
 | `make test-core` | Workload generation, adapter translation, validation and metrics without a BLIS binary |
-| `make test` | Unit and integration tests. Run `make setup-blis`, `make setup-shared` and `make setup-transfer` first |
+| `make test` | Unit and integration tests. Run `make setup-blis`, `make setup-shared`, `make setup-transfer` and `make setup-policy` first |
 | `make check` | Ruff formatting and lint checks, then the full test suite |
 
 ## Troubleshooting
@@ -688,6 +783,7 @@ may download development dependencies.
 | `BLIS missing` or wrong revision | Check `echo "$KVCUE_BLIS"`. Use `unset KVCUE_BLIS` to return to the local build. Setup verifies an existing binary, so move an outdated copy aside before rebuilding |
 | `Shared BLIS missing` or `lacks bounded storage support` | Check `KVCUE_BLIS_SHARED` and run `make setup-shared`. An unmodified BLIS binary cannot enforce the requested shared budget |
 | `Transfer BLIS missing` or `lacks direct KV transfers` | Check `KVCUE_BLIS_TRANSFER` and run `make setup-transfer` |
+| `Policy BLIS missing` or `lacks policy callbacks` | Check `KVCUE_BLIS_POLICY` and run `make setup-policy` |
 | `File exists` | Pick a fresh `--out` path, including after a failed run. KVCue protects previous files |
 | `expected KVCue trace version 1` | Pass the top-level `trace.json` to `--trace`. The files under `raw/` use BLIS formats |
 | BLIS replay failed | Run with `--out`, read `raw/blis.log` and check both YAML files. A partial directory can help explain the failure |

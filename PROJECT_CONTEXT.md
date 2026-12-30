@@ -254,7 +254,9 @@ Avoid counting recomputed prefill twice: model each missing segment as either re
 
 **Implemented in simulation.** The [direct transfer study](docs/transfers.md) compares no hints, one-token warm-ups, bounded transfers and adaptive admission. Direct transfers recheck block availability and capacity before installation. The Python policy uses live snapshots and a configured lead estimate. The simulator still routes each final prompt independently.
 
-**Future work.** Evaluate signal reliability, per-client arrival predictions, fetch versus recompute cost, dynamic release of unused reservations and demand priority on the shared link.
+**Implemented in simulation.** The [I/O study](docs/policies.md) checks write membership before transfer, budgets speculative reads across workers and compares client hints with a server predictor based on past requests. A separate demand-time rule prices retrieval and host staging against idle prefill. The experiment controls are opt-in.
+
+**Future work.** Test the cost of directory checks, dynamic release of unused reservations, demand priority on the shared link and prefill estimates under load.
 
 Keep per-worker and global caps on speculative bytes, concurrency, reservations, and outstanding hints. Coalesce identical compatible transfers. Prioritize demand over speculation, allow cancellation/expiry, and protect active request blocks. Use LRU as initial replacement reference; compare speculative-first eviction or priority tiers if measured contention warrants it. Evaluate cache reuse and route imbalance independently of prefetch effects.
 
@@ -430,6 +432,7 @@ Suggested engineering defaults:
 - [x] Implement [direct and adaptive transfers](docs/transfers.md). Verify real simulated block installation, link contention, authorization, expiry, cancellation and demand fallback against matched controls.
 - [x] Compare A–D3 and routing controls at [five shared capacities](docs/capacity.md) with paired seeds, transfer availability, incremental reuse, timing and traffic.
 - [x] Test [prefix lengths, sharing, repeated sessions and imperfect hints](docs/prefixes.md). Compare a history-only predictor and a calibrated speculative admission rule. Repeat the 512- and 1024-token comparisons on ten additional seeds.
+- [x] Test [write filtering, equal prefetch limits and retrieval versus recomputation](docs/policies.md). Compare both predictors under 256 and 64 MiB/s limits. Check storage choices on matched Gen4, Gen3 and SATA workloads.
 - [ ] Extend the study to workload and resource sweeps. Analyze tail latency, redundant work, sustainable goodput and network/cache costs.
 - [ ] Validate compatible KV serialization, transfer and resumed inference with a small CPU model.
 - [ ] Review related research and technical implementations; document novelty/limitations without unverified claims.
@@ -462,4 +465,4 @@ Review primary papers/documentation for vLLM/PagedAttention, FlashAttention, LMC
 
 [LLM-Prefetch](https://ieeexplore.ieee.org/abstract/document/11477382) motivates explicit frontend signals. See the [experiment notes](docs/client-hints.md#relationship-to-llm-prefetch) for the published result, its scope and which comparisons KVCue measures independently.
 
-**Next step** — Measure how much [duplicate write traffic](docs/prefixes.md#why-did-write-traffic-grow) can be prevented before transfer. Compare client and server prediction at equal speculative byte budgets with both routing controls. Then test a demand-time choice between retrieval and recomputation. Sustainable goodput, monetary cost and hardware validation remain open.
+**Next step** — Compare a demand policy that considers remaining transfer time and queued prefill work with fixed choices per device. The [I/O study](docs/policies.md) found that the current heuristic increased p95 on busy NVMe runs. Validate the cost of directory checks and repeat on new workload traces. Sustainable goodput, monetary cost and hardware validation remain open.

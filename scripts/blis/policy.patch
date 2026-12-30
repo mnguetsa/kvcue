@@ -1,0 +1,204 @@
+diff --git a/engines/vllm/core/connector/tiering/manager.go b/engines/vllm/core/connector/tiering/manager.go
+index 3cbeb14..00097de 100644
+--- a/engines/vllm/core/connector/tiering/manager.go
++++ b/engines/vllm/core/connector/tiering/manager.go
+@@ -63,6 +63,8 @@ type pendingPromotion struct {
+ 
+ // reqState is RequestState (tiering/manager.py:102-139@3b3ffc97).
+ type reqState struct {
++	kvFetch *bool
++
+ 	req                  *ReqContext
+ 	pendingPrimaryStores int
+ 	finished             bool
+@@ -145,6 +147,8 @@ type deferredRelease struct {
+ // tier that sets tolerates_off_thread_polling is also served by PollTiers, which the host calls
+ // between steps at the times the thread would run (tier_poll_interval_s 0 starts none).
+ type Manager struct {
++	KVCuePrice func(string, int) (int64, int, int64, int)
++
+ 	primary Primary
+ 	tiers   []Tier
+ 	clock   func() float64
+@@ -462,6 +466,11 @@ func (m *Manager) lookup(k Key, c *ReqContext, exclude int) Lookup {
+ 		}
+ 		r := t.Lookup(k, c)
+ 		if r == Hit {
++			// A local hit or an in-flight promotion is still usable. Only
++			// gate new remote reads, before they enter the tier's queue.
++			if fs, ok := t.(*FSTier); ok && kvPolicy && !m.inflight[k] && !m.kvFetch(fs, c) {
++				return Miss
++			}
+ 			m.metrics.onLookup(c, k, m.metrics.label(i), r)
+ 			if !m.initiatePromotion(i, k, c) {
+ 				return Miss
+@@ -911,6 +920,9 @@ func (m *Manager) claim(keys []Key, c *ReqContext, tier int, promote bool) Claim
+ 			out.Missing = append(out.Missing, k)
+ 		}
+ 	}
++	if fs, ok := m.tiers[tier].(*FSTier); ok && kvPolicy && !promote && len(resident) > 0 {
++		resident = fs.kvWrites(resident, c)
++	}
+ 	if len(resident) > 0 {
+ 		ids := m.primary.PrepareRead(resident, c)
+ 		j := &TransferJob{ID: m.nextJobID(), Req: c, RequestedKeys: resident, Keys: resident, ChunkIDs: ids,
+diff --git a/engines/vllm/core/connector/tiering/kvcue_policy.go b/engines/vllm/core/connector/tiering/kvcue_policy.go
+new file mode 100644
+index 0000000..f75365c
+--- /dev/null
++++ b/engines/vllm/core/connector/tiering/kvcue_policy.go
+@@ -0,0 +1,73 @@
++package tiering
++
++import (
++	"fmt"
++	"os"
++)
++
++var kvPolicy = os.Getenv("KVCUE_POLICY") == "1"
++var kvFilter = os.Getenv("KVCUE_FILTER") == "1"
++
++func init() {
++	if os.Getenv("KVCUE_POLICY_INFO") == "1" {
++		fmt.Println("kvcue-policy-v1")
++		os.Exit(0)
++	}
++}
++
++// Remove already published blocks before pinning CPU chunks or registering
++// a transfer. The directory can evict a skipped key at any later instant.
++func (fs *FSTier) kvWrites(keys []Key, c *ReqContext) []Key {
++	if !kvFilter {
++		return keys
++	}
++	var reply struct{ Skip []bool }
++	KVCueCall(map[string]any{
++		"op": "write_check", "worker": fs.Worker, "request": c.ReqID,
++		"block_bytes": fs.KVCueSize(), "model": fs.Model, "root": fs.KVCueRoot(),
++		"keys": fs.paths(keys), "now_us": fs.Now(),
++	}, &reply)
++	return kvMissing(keys, reply.Skip)
++}
++
++func kvMissing(keys []Key, skip []bool) []Key {
++	if len(skip) != len(keys) {
++		panic("KVCue write check returned the wrong number of keys")
++	}
++	var missing []Key
++	for i, k := range keys {
++		if !skip[i] {
++			missing = append(missing, k)
++		}
++	}
++	return missing
++}
++
++// Only count resolved shared hits seen for this request. Unresolved lookups
++// and future arrivals cannot affect the estimate. Commit to one decision
++// through native lookup retries, including a partial or failed promotion.
++func (m *Manager) kvFetch(fs *FSTier, c *ReqContext) bool {
++	st := m.reqs[c.ReqID]
++	if st.kvFetch != nil {
++		return *st.kvFetch
++	}
++	n := 0
++	for k := range fs.lookup.reqKeys[c.ReqID] {
++		s := fs.lookup.states[k]
++		if s != nil && s.result != nil && *s.result && !m.inflight[k] {
++			n++
++		}
++	}
++	if n == 0 || m.KVCuePrice == nil {
++		panic("missing KVCue demand snapshot")
++	}
++	read, readers, stage, staging := m.KVCuePrice(c.ReqID, n)
++	var reply struct{ Fetch bool }
++	KVCueCall(map[string]any{
++		"op": "demand", "worker": fs.Worker, "request": c.ReqID,
++		"now_us": fs.Now(), "blocks": n, "read_us": read, "readers": readers,
++		"stage_us": stage, "staging": staging,
++	}, &reply)
++	st.kvFetch = &reply.Fetch
++	return reply.Fetch
++}
+diff --git a/engines/vllm/core/vllm/kvcue_policy.go b/engines/vllm/core/vllm/kvcue_policy.go
+new file mode 100644
+index 0000000..b5ddcfc
+--- /dev/null
++++ b/engines/vllm/core/vllm/kvcue_policy.go
+@@ -0,0 +1,30 @@
++package vllm
++
++import (
++	"github.com/inference-sim/inference-sim/engines/vllm/core/placement"
++	"github.com/inference-sim/inference-sim/substrate/contracts/engine"
++	"github.com/inference-sim/inference-sim/substrate/contracts/engine/plan"
++	"github.com/inference-sim/inference-sim/substrate/contracts/units"
++)
++
++// Price the two legs of a hypothetical promotion without scheduling either.
++func (e *Engine) KVCueDemand(price func(engine.Transfer) (int64, int)) {
++	if e.off == nil || e.off.tiers == nil || len(e.off.tiers.tiers) != 1 {
++		return
++	}
++	ts := e.off.tiers
++	b := ts.tiers[0]
++	if b.fs == nil || ts.mgr == nil {
++		return
++	}
++	ts.mgr.KVCuePrice = func(id string, chunks int) (int64, int, int64, int) {
++		blocks := chunks * ts.blocksPerChunk
++		tokens := blocks * ts.blockSize
++		move := engine.Transfer{Request: id, Kind: engine.TransferLoad, Tier: b.label, Tokens: tokens, Blocks: blocks}
++		move.Move = plan.Transfer{Tokens: units.Tokens(tokens), From: e.off.at, To: e.off.at, Tier: b.device, Kind: plan.TransferFromTier}
++		read, readers := price(move)
++		move.Tier, move.Move.Tier = "cpu", placement.CPUDRAM
++		stage, staging := price(move)
++		return read, readers, stage, staging
++	}
++}
+diff --git a/sim/cluster/cluster.go b/sim/cluster/cluster.go
+index 350b8a3..68d06a7 100644
+--- a/sim/cluster/cluster.go
++++ b/sim/cluster/cluster.go
+@@ -667,6 +667,20 @@ func (cs *ClusterSimulator) wireInstance(inst *InstanceSimulator) {
+ 	inst.SetCallbacks(onFirstToken, onRequestDone)
+ 	inst.SetRunStateHook(cs.noteRunState)
+ 	inst.setPullPriced(cs.startPull)
++	if d := inst.Driver(); d != nil {
++		if hook, ok := d.Engine().(interface {
++			KVCueDemand(func(engine.Transfer) (int64, int))
++		}); ok {
++			hook.KVCueDemand(func(move engine.Transfer) (int64, int) {
++				flow := FlowOf(d.KVCuePrice(move))
++				sharing := 0
++				for _, link := range flow.Links {
++					sharing = max(sharing, cs.pdLinks.inFlight[link.ID])
++				}
++				return AloneTicks(flow), sharing
++			})
++		}
++	}
+ 	inst.setTierPriced(func(id engine.TransferID, demand kernel.TransferDemand, at int64) {
+ 		cs.startTierCopy(inst, id, demand, at)
+ 	})
+diff --git a/engines/vllm/core/connector/tiering/kvcue_policy_test.go b/engines/vllm/core/connector/tiering/kvcue_policy_test.go
+new file mode 100644
+index 0000000..ebf78f9
+--- /dev/null
++++ b/engines/vllm/core/connector/tiering/kvcue_policy_test.go
+@@ -0,0 +1,14 @@
++package tiering
++
++import "testing"
++
++func TestKVCuePartialWrite(t *testing.T) {
++	keys := []Key{Key("a"), Key("b"), Key("c")}
++	partial := kvMissing(keys, []bool{false, true, false})
++	if len(partial) != 2 || partial[0] != keys[0] || partial[1] != keys[2] {
++		t.Fatal("filter must preserve order")
++	}
++	if len(kvMissing(keys, []bool{true, true, true})) != 0 {
++		t.Fatal("a full duplicate must schedule no work")
++	}
++}

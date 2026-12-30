@@ -69,7 +69,7 @@ def case_path(seed: int, profile: str, spacing: int, tokens: int) -> Path:
     return Path(f"seed-{seed}", f"{profile}-{spacing}x", f"{tokens}tok")
 
 
-def _scenario(root: Path) -> Path:
+def prepare_scenario(root: Path) -> Path:
     source = Path("configs/blis")
     config = root / "config"
     config.mkdir()
@@ -116,7 +116,7 @@ def execute(root: Path, plan: PrefixPlan, jobs: int = 1) -> None:
     if not binary.is_file():
         raise ValueError("Transfer BLIS missing. Run 'make setup-transfer'.")
     root.mkdir(parents=True, exist_ok=False)
-    config = _scenario(root)
+    config = prepare_scenario(root)
     manifest = {**settings(), "plan": asdict(plan), "environment": environment()}
     (root / "plan.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     estimates = {}
