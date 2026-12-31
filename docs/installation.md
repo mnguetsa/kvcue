@@ -14,9 +14,10 @@ source .venv/bin/activate
 python -m pip install "kvcue[server] @ git+https://github.com/mnguetsa/kvcue.git@main"
 ```
 
-The `server` extra includes the Python SDK, CLI, vLLM connector, Starlette
-and Uvicorn. For an embedded Python application, you can install the SDK
-and CLI alone.
+The `server` extra includes the SDK, CLI, vLLM connector, Starlette,
+Uvicorn and the dependencies for [automatic cache detection](automatic-residency.md).
+For an embedded Python application without vLLM event subscriptions,
+you can install the SDK and CLI alone.
 
 ```sh
 python -m pip install "kvcue @ git+https://github.com/mnguetsa/kvcue.git@main"

@@ -11,19 +11,21 @@ session state and worker placement. **KVCue never proxies normal inference.**
 
 ![KVCue can warm worker A for this chat. The router sends the follow-up to A and other conversations to worker B.](assets/architecture.svg)
 
-In this example, the gateway selects worker A. The [multi-worker deployment
-guide](multi-worker.md) shows how to configure both workers and keep the
-follow-up on the prepared worker.
+Here, the router sends the follow-up to worker A. KVCue can recommend
+A using [vLLM cache events](automatic-residency.md), or your gateway can
+[choose a worker](multi-worker.md) when it registers the prompt.
 
 ## A conversation turn
 
-1. **After a turn**, the gateway registers the completed history and worker
-   name. Store the returned handle, cache salt and worker against the
-   authenticated conversation. Replace the handle when history changes.
+1. **Register the history.** Your app backend saves the handle and salt
+   for the authenticated conversation. Send the same salt on ordinary
+   inference [from the first turn](recipes.md#connect-the-gateway).
+   Replace the handle when history changes.
 2. **When typing starts**, the gateway checks conversation ownership and
-   sends the handle, estimated cache residency and expected lead time.
-   KVCue checks the selected worker and may request one output token.
-   A missing long prefix can still require an expensive prefill.
+   sends the handle and event. KVCue checks each worker's local cache
+   estimate and prefers an idle worker with the longest matching prefix.
+   Your gateway can read the [recommendation](api.md#read-a-worker-recommendation)
+   while the user types.
 3. **On Send**, submit immediately through the usual router. Prefer the
    prepared worker only if it still has capacity. Use the same token prefix
    and salt. If the route changes or the hint service is unavailable, skip
@@ -34,11 +36,13 @@ for the event payloads and server-side state.
 
 ## How a worker gets warm
 
-The gateway estimates the cached token count for the selected worker.
-In smart mode KVCue checks the length of the history and its missing
-portion, the time available before submission, and local limits on
-speculative work. Only an eligible hint triggers a worker load check.
-If the worker appears idle, KVCue sends the registered token IDs and
+With events enabled, KVCue tracks which blocks vLLM stores or removes.
+Without events the gateway can supply an estimate for a specific worker.
+By default, KVCue skips preparation if no estimate is available.
+
+Smart mode checks the history length, the missing portion, the time
+before submission and limits on speculative work. It checks worker load
+through `/metrics`. If all checks pass, KVCue sends the registered token IDs and
 cache salt to `/v1/completions`. The [vLLM connector](sdk.md#vllm-connector)
 appends a dummy token so the final full history block can be reused.
 vLLM processes the missing prefix and can keep the resulting KV blocks
@@ -55,8 +59,8 @@ without sending a completion.
 | Existing infrastructure | Integration point |
 | --- | --- |
 | Direct vLLM | Enable [prefix caching](https://docs.vllm.ai/en/stable/design/prefix_caching/). Expose `/health`, `/metrics` and `/v1/completions` privately to KVCue. |
-| [NVIDIA Dynamo](https://docs.nvidia.com/dynamo/knowledge-base/modular-components/router/router-design) (optional) | Keep Dynamo on the normal inference path. Configure a direct `[workers.<name>]` endpoint for each vLLM worker and register the target by name. KVCue does not ask Dynamo to select or pin a worker. |
-| [LMCache](https://docs.lmcache.ai/kv_cache/cpu_ram.html) (optional) | Configure the KV connector on the vLLM worker. vLLM handles restores through that connector. KVCue uses the application’s cache estimate and never queries LMCache directly. |
+| [NVIDIA Dynamo](https://docs.nvidia.com/dynamo/knowledge-base/modular-components/router/router-design) (optional) | Keep Dynamo on the normal inference path. Configure a direct endpoint for each vLLM worker. Your gateway can use KVCue's worker recommendation if the router supports it. |
+| [LMCache](https://docs.lmcache.ai/kv_cache/cpu_ram.html) (optional) | Configure the KV connector on the vLLM worker. vLLM handles restores through that connector. KVCue tracks local GPU blocks and never queries LMCache directly. |
 
 If you use a shared frontend, verify worker placement and cache-salt
 propagation. A follow-up routed elsewhere can miss the warmed prefix.

@@ -12,8 +12,8 @@ kvcue demo --mode off
 ```
 
 The demo uses a synthetic 7,680-token history and an idle in-memory worker.
-The immediate decision comes from the admission check. The demo then waits
-for the simulated worker to finish and prints the final counters.
+KVCue receives just the handle and a typing event, checks the simulated
+cache and prints the worker choice, current estimate and final counters.
 
 | Mode | Immediate decision | Final result | Reused tokens |
 | --- | --- | --- | ---: |
@@ -24,6 +24,8 @@ for the simulated worker to finish and prints the final counters.
 ## 2. Connect one worker
 
 For a live service, install the `server` extra and choose a direct vLLM worker.
+To let KVCue estimate cached tokens, follow [automatic cache detection](automatic-residency.md).
+The steps below test the HTTP service without an event stream.
 On a dedicated staging machine with vLLM and a GPU already available, you
 can start a worker in its own terminal.
 
@@ -63,8 +65,8 @@ Wait for startup to finish before sending the request.
 ## 4. Register a history and send a hint
 
 The following example declares a **known cache miss** for a synthetic
-prompt. A real gateway should supply its best trusted estimate and omit
-`cached_tokens` when it cannot estimate residency.
+prompt. Omit `cached_tokens` with automatic detection. Without events
+or an estimate, the default policy skips preparation.
 
 ```sh
 python - <<'PY'

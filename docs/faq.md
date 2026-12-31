@@ -35,10 +35,12 @@ can also prevent preparation.
 
 ## What if I cannot tell how much history is cached?
 
-Omit `cached_tokens` from the hint. Reserve `0` for a confirmed miss on
-the selected worker. By default KVCue skips unknown cases with
-`unknown_residency`. An optional [age threshold](configuration.md#history-and-cache-thresholds)
-lets smart and shadow modes assume eviction after a delay.
+[Enable vLLM cache events](automatic-residency.md) and send just the
+handle and event. KVCue can estimate reuse per worker and recommend an
+idle worker. If it lacks reliable evidence, it skips preparation with
+`unknown_residency`. Without events, you can supply a trusted estimate
+or set an optional [age threshold](configuration.md#history-and-cache-thresholds).
+Use `cached_tokens=0` only for a known miss.
 
 ## Does the browser send the draft?
 

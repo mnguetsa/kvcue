@@ -47,6 +47,12 @@ preparation finished in time and the worker reused the prefix. A completed
 warm-up alone cannot establish a hit. For latency comparisons under load,
 follow the [benchmarking guide](benchmarking.md#test-your-deployment).
 
+To let KVCue infer both estimates, start vLLM with
+[KV events enabled](automatic-residency.md) and pass
+`--kv-events-endpoint ipc:///run/kvcue/worker-a.sock` to the script.
+Both hints then contain only the handle and event. Compare
+`placement_at_send` with the real follow-up's `cached_tokens`.
+
 ## Frontend integration
 
 The browser sends only a conversation ID and an event to **your application's**
@@ -97,7 +103,8 @@ const unbind = bindChatHints(form, conversationId, csrfToken, true);
 
 ## Connect the gateway
 
-Register the exact prompt token IDs and worker name. Keep the handle and
+Register the exact prompt token IDs. Include a worker name only to pin
+the target. Keep the handle and
 tenant salt with the authenticated conversation on the server. Match the
 model, chat template and tokenizer across preparation and inference.
 
@@ -115,12 +122,15 @@ Choose either the [HTTP service](api.md) or the embedded [Python SDK](#python-sd
 
 | Browser event | Gateway action |
 | --- | --- |
-| `resume` or `typing` | Send `POST /v1/hints` with the handle, event and server estimates of `cached_tokens` and `lead_ms`. |
+| `resume` or `typing` | Send `POST /v1/hints` with the current handle and event. |
 | `cancel` | Send `POST /v1/cancel` with just the handle. Cancellation is best effort. |
 | Other event | Ignore it unless your gateway and KVCue both allow it. |
 
-Use `cached_tokens=0` only for a known miss. Omit the field for unknown
-residency. The default [admission policy](configuration.md) skips such hints.
+With [automatic detection](automatic-residency.md) the complete hint can be
+`{"handle":"<returned-handle>","event":"typing"}`. Your gateway can read
+[the selected worker](api.md#read-a-worker-recommendation) while the user
+types. Without events, provide a trusted estimate for the chosen worker
+or KVCue skips preparation by default. Use `cached_tokens=0` only for a known miss.
 The `kvcue init` template allows both `resume` and `typing` in shadow mode.
 The SDK defaults to `typing` alone. The example below enables both.
 A second hint during the same handle's cooldown can return `duplicate`.

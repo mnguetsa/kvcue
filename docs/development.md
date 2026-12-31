@@ -11,8 +11,10 @@ make check
 make smoke
 ```
 
-The first run downloads the locked dependencies. The tests use fixtures
-and a loopback worker. No GPU or model download is needed.
+The first run downloads the locked dependencies. The tests use fixtures,
+temporary local ZeroMQ sockets and a loopback worker. No GPU or model
+download is needed. The [automatic detection guide](automatic-residency.md)
+also includes a live vLLM check.
 
 ## Find the relevant code
 

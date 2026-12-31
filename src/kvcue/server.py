@@ -110,6 +110,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: Starlette):
         try:
+            await cue.start()
             yield
         finally:
             try:
@@ -161,8 +162,8 @@ def create_app(
             raise ValueError
         if any(type(i) is not int or not 0 <= i < 2**31 for i in ids):
             raise ValueError
-        worker = data.get("worker", "default")
-        if not isinstance(worker, str) or not _NAME.fullmatch(worker):
+        worker = data.get("worker")
+        if "worker" in data and (not isinstance(worker, str) or not _NAME.fullmatch(worker)):
             raise ValueError
         handle = cue.register(tenant, ids, worker=worker)
         result = {"handle": handle, "cache_salt": cue.cache_salt(tenant)}
@@ -183,6 +184,15 @@ def create_app(
             raise ValueError
         decision = cue.hint(tenant, _handle(data), event=event, cached_tokens=cached, lead_ms=lead)
         return JSONResponse({"decision": decision}, headers=_HEADERS)
+
+    @protected
+    def placement(tenant: str, data: dict[str, Any]) -> Response:
+        if set(data) != {"handle"}:
+            raise ValueError
+        suggestion = cue.placement(tenant, _handle(data))
+        if suggestion is None:
+            return Response(status_code=204, headers=_HEADERS)
+        return JSONResponse(suggestion, headers=_HEADERS)
 
     def remove(action: Callable[[str, str], None]):
         @protected
@@ -208,6 +218,7 @@ def create_app(
             Route("/readyz", ready),
             Route("/v1/prefixes", register, methods=["POST"]),
             Route("/v1/hints", hint, methods=["POST"]),
+            Route("/v1/placement", placement, methods=["POST"]),
             Route("/v1/cancel", remove(cue.cancel), methods=["POST"]),
             Route("/v1/forget", remove(cue.forget), methods=["POST"]),
             Route("/v1/metrics", metrics),

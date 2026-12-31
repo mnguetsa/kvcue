@@ -25,6 +25,12 @@ to configure direct endpoints and coordinate worker selection with your router.
    tenant isolation and skip the hint. See the [architecture](architecture.md)
    and [vLLM security guidance](https://docs.vllm.ai/en/stable/usage/security/).
 
+For [automatic cache detection](automatic-residency.md), run KVCue on the
+workers' host. Mount their private IPC socket directory into the KVCue
+container and restrict access to the service identities. Match each socket
+to its direct worker URL. The examples below use HTTP only. Verify event
+delivery separately from readiness before relying on worker recommendations.
+
 ## Docker
 
 From the [repository](https://github.com/mnguetsa/kvcue) root, build a tested

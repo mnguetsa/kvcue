@@ -88,6 +88,14 @@ class VLLMBackend:
             transport=transport,
         )
 
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def origin(self) -> str:
+        return str(self._client.base_url)
+
     async def _read(self, path: str, limit: int, payload: dict | None = None) -> bytes:
         method = "POST" if payload is not None else "GET"
         try:

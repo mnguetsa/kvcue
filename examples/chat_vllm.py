@@ -8,9 +8,14 @@ From the checkout, compare fresh sessions
     python examples/chat_vllm.py
     python examples/chat_vllm.py --mode smart --lead-ms 1000
 
+For automatic estimates, install kvcue[server] and enable KV events on that
+worker with topic "kv" and a private IPC socket. Pass the same endpoint here
+    python examples/chat_vllm.py --kv-events-endpoint ipc:///private/path/kv.sock
+
 Override VLLM_BASE_URL, VLLM_MODEL or VLLM_API_KEY as needed. Use HTTPS beyond
-loopback. Each run sends two real completions, plus up to one smart warm-up.
+loopback. Each run sends two real completions. Smart mode may also warm a prefix.
 A new tenant salt models a cold start without a cache reset.
+placement_at_send reports KVCue's latest selection or null if none is available.
 Cached tokens measure reuse. They do not measure latency or prove a speedup.
 """
 
@@ -21,7 +26,7 @@ import os
 
 import httpx
 
-from kvcue import KVCue, Settings, VLLMBackend
+from kvcue import KVCue, Settings, VLLMBackend, VLLMEvents
 
 
 def imported_chat():
@@ -46,16 +51,24 @@ async def tokenize(client, model, messages, *, generate):
     return response.raise_for_status().json()["tokens"]
 
 
-async def chat(mode, lead_ms, transport=None):
+async def chat(mode, lead_ms, transport=None, *, kv_events_endpoint=None):
     origin = os.getenv("VLLM_BASE_URL", "http://127.0.0.1:8000")
     model = os.getenv("VLLM_MODEL", "Qwen/Qwen3-0.6B")
     key = os.getenv("VLLM_API_KEY")
     settings = Settings(mode=mode, allowed_hints=("resume", "typing"))
+    residency = None
+    if kv_events_endpoint is not None:
+        residency = {"default": VLLMEvents(kv_events_endpoint, block_size=settings.block_size)}
     worker = VLLMBackend(origin, model, api_key=key, transport=transport)
     decisions = []
     # The gateway owns ordinary inference. KVCue only checks load and prepares prefixes.
     async with (
-        KVCue({"default": worker}, settings=settings, on_decision=decisions.append) as cue,
+        KVCue(
+            {"default": worker},
+            settings=settings,
+            residency=residency,
+            on_decision=decisions.append,
+        ) as cue,
         httpx.AsyncClient(
             base_url=origin.rstrip("/").removesuffix("/v1"),
             headers={"Authorization": f"Bearer {key}"} if key else {},
@@ -70,19 +83,23 @@ async def chat(mode, lead_ms, transport=None):
         # The imported prompt excludes the assistant reply, which templates may reformat.
         history = await tokenize(client, model, messages[:-1], generate=False)
 
-        # Only the very first hint is known cold under a fresh salt. The last request's
-        # hit count cannot tell the gateway how many blocks remain at the next hint.
-        for event, estimate, question in (
-            ("resume", 0, "Which bridge was inspected?"),
-            ("typing", None, "At what time?"),
+        for event, question in (
+            ("resume", "Which bridge was inspected?"),
+            ("typing", "At what time?"),
         ):
             decisions.clear()
             handle = cue.register(tenant, history)
-            admission = cue.hint(
-                tenant, handle, event=event, cached_tokens=estimate, lead_ms=lead_ms
-            )
+            if residency is not None:
+                admission = cue.hint(tenant, handle, event=event)
+            else:
+                # Without events, a fresh salt proves only the first turn is cold.
+                estimate = 0 if event == "resume" else None
+                admission = cue.hint(
+                    tenant, handle, event=event, cached_tokens=estimate, lead_ms=lead_ms
+                )
             await asyncio.sleep(lead_ms / 1000)  # Simulated typing, independent of warm-up.
             ready = bool(decisions) and decisions[0]["decision"] == "completed"
+            placement = cue.placement(tenant, handle) if residency is not None else None
 
             messages.append({"role": "user", "content": question})
             prompt = await tokenize(client, model, messages, generate=True)
@@ -125,6 +142,8 @@ async def chat(mode, lead_ms, transport=None):
                 "prompt_tokens": len(prompt),
                 "cached_tokens": hits,
             }
+            if residency is not None:
+                report["placement_at_send"] = placement
             print(json.dumps(report))
             history = prompt  # Register exactly what this worker just processed.
 
@@ -132,16 +151,29 @@ async def chat(mode, lead_ms, transport=None):
 def main(argv=None, *, transport=None):
     parser = argparse.ArgumentParser(description="Run two chat follow-ups on one vLLM worker.")
     parser.add_argument("--mode", choices=("shadow", "smart", "off"), default="shadow")
-    parser.add_argument("--lead-ms", type=int, default=1000, help="Simulated time until Send")
+    parser.add_argument(
+        "--lead-ms",
+        type=int,
+        default=1000,
+        help="Simulated time until Send. Handle-only hints use KVCue's default budget.",
+    )
+    parser.add_argument(
+        "--kv-events-endpoint",
+        help="Worker's private ipc:///absolute/path socket (topic kv). Send handle-only hints.",
+    )
     args = parser.parse_args(argv)
     if not 1 <= args.lead_ms <= 60000:
         parser.error("--lead-ms must be between 1 and 60000")
     try:
-        asyncio.run(chat(args.mode, args.lead_ms, transport))
+        asyncio.run(
+            chat(args.mode, args.lead_ms, transport, kv_events_endpoint=args.kv_events_endpoint)
+        )
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, httpx.HTTPError):
         print(
             "Check the worker URL, credentials, chat template and --enable-prompt-tokens-details."
         )
+        if args.kv_events_endpoint is not None:
+            print("Check the private IPC endpoint and install kvcue[server] for KV events.")
         return 1
     return 0
 

@@ -17,11 +17,27 @@ Send POST bodies as UTF-8 JSON objects with `Content-Type: application/json`.
 The maximum body size is 1 MiB. The service rejects unknown fields,
 duplicate JSON keys and query strings on authenticated routes.
 
+## Send a typing hint
+
+With [automatic cache estimates](automatic-residency.md) enabled, register
+each new history and send this body to `POST /v1/hints` when typing starts.
+Use the `handle` returned by `POST /v1/prefixes`.
+
+```json
+{"handle": "<returned-handle>", "event": "typing"}
+```
+
+KVCue estimates the cached prefix on each eligible worker and checks load
+in the background. `{"decision":"queued"}` means the check was scheduled.
+See the [final decision](monitoring.md) to learn whether KVCue prepared
+the cache or skipped the hint.
+
 ## Try a shadow hint
 
 Start the [service](quickstart.md) in shadow mode. Run this example in a
 shell with the same `KVCUE_APP_TOKEN` as the service. It registers 7,680
-synthetic tokens on the default worker and simulates a known cache miss.
+synthetic tokens on the default worker and simulates a known cache miss
+without an event stream.
 
 ```sh
 python - <<'PY'
@@ -49,6 +65,7 @@ Shadow mode never requests a generation.
 | --- | --- | --- |
 | `POST /v1/prefixes` | `token_ids` array and optional `worker` name | `201` with `handle` and `cache_salt` |
 | `POST /v1/hints` | `handle` and optional hint fields below | `200` with `decision` |
+| `POST /v1/placement` | `{"handle":"…"}` | `200` with `worker` and `cached_tokens`, or `204` if unavailable |
 | `POST /v1/cancel` | `{"handle":"…"}` | `204` with no body |
 | `POST /v1/forget` | `{"handle":"…"}` | `204` with no body |
 
@@ -57,9 +74,13 @@ inference, [register the prompt before that request](recipes.md#connect-the-gate
 and start hinting after the turn completes. Each ID must be an
 integer from 0 to 2,147,483,647 and valid for the target model. KVCue accepts
 one full block through `max_prefix_tokens` (16 to 32,768 tokens by default)
-and discards a trailing incomplete block. Omitting `worker` selects the worker
-named `default`. Use the same worker, matching
-prefix and returned tenant salt on the real follow-up.
+and discards a trailing incomplete block.
+
+Specify `worker` to pin the handle to one worker. Omit it to let KVCue
+choose at hint time using KV events. Without events, omitting `worker`
+requires a worker named `default`.
+To reuse the cache, route the follow-up to the prepared worker with
+the same token prefix and returned tenant salt.
 
 `cancel` attempts to stop work and retains the handle and cooldown. The
 engine may already have scheduled the request. `forget` also removes the
@@ -72,14 +93,31 @@ The inference engine controls eviction of its cached blocks.
 | --- | --- | --- |
 | `handle` | Opaque string returned by registration | Required |
 | `event` | 1–64 ASCII letters, digits, underscores or hyphens | `typing` |
-| `cached_tokens` | Nonnegative integer estimate for this worker. Use `0` for a known miss. | Omit if unknown |
+| `cached_tokens` | Optional nonnegative integer for a pinned or single worker. Use `0` only for a known miss. | Omit for automatic detection |
 | `lead_ms` | Estimated milliseconds until submission, an integer from 1 to 60,000 | `1000` |
 
-Omit unknown estimates. JSON `null` is invalid. With the default
-[settings](configuration.md), an otherwise eligible history with unknown
-residency yields `unknown_residency`. An expired or inaccessible handle
-yields `unknown`. Policy decisions such as `short_history`, `duplicate`,
-`capacity` and `rate_limited` are normal `200` responses.
+An explicit `cached_tokens` overrides detection. Omit it for automatic
+selection across workers. JSON `null` is invalid. With automatic detection,
+an eligible hint can return `queued` and finish as `unknown_residency` if
+no worker has a reliable estimate. Without events or an estimate, the
+[defaults](configuration.md) return `unknown_residency` immediately.
+An expired or inaccessible handle yields `unknown`. Policy decisions such
+as `short_history`, `duplicate`, `capacity` and `rate_limited` return `200`.
+
+## Read a worker recommendation
+
+Optionally call `POST /v1/placement` with the handle while the user is
+typing. A `200` response gives the worker selected using KV events and its
+current estimated prefix length in tokens.
+
+```json
+{"worker": "worker_a", "cached_tokens": 7680}
+```
+
+The lookup returns `204` with no body when there is no selection or
+the estimate is unknown. It never waits for a check or forwards inference.
+Your router still chooses the destination. Use your normal route immediately
+if no recommendation is available when the user sends.
 
 If a live warm-up completes, check the actual follow-up's cached-token count
 to verify reuse. Always send the user's message independently of the hint.
@@ -97,7 +135,7 @@ to verify reuse. Always send the user's message independently of the hint.
 
 | HTTP status | Next step |
 | --- | --- |
-| `400` | Check fields, types, token counts, worker name and unexpected query parameters. |
+| `400` | Check fields, types, token counts, worker name and unexpected query parameters. Omit `cached_tokens` for an unpinned multi-worker handle. |
 | `401` | Check the bearer credential and its role. |
 | `413` | Reduce the request body to at most 1 MiB. |
 | `415` | Set the JSON content type. |

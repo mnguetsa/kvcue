@@ -32,24 +32,27 @@ Use KVCue as a Python SDK or a private HTTP service.
 
 ## How it works
 
-After each reply, your **app backend** shares the chat history with KVCue.
-When you reopen the chat or start typing, your browser notifies the backend.
-The backend sends KVCue a hint with an estimate of how much of the chat
-history vLLM can still reuse.
+Your **app backend** registers the chat history with KVCue and saves the
+handle it gets back. When you start typing, the backend sends just the
+handle and a `typing` event.
 
-If vLLM has to process much of the chat again, smart mode can
-[start that work while you type](https://mnguetsa.github.io/kvcue/architecture/#how-a-worker-gets-warm).
-The vLLM worker must be idle and have enough time to finish. By default,
-KVCue skips preparation if the backend can’t provide an estimate.
+```json
+{"handle": "<returned-handle>", "event": "typing"}
+```
 
-When you press **Send**, the backend forwards your message to vLLM without
-waiting for KVCue.
+With [vLLM cache events enabled](https://mnguetsa.github.io/kvcue/automatic-residency/),
+KVCue checks how much history each worker can reuse. It prefers the idle
+worker with the most history cached. Smart mode starts work only if a
+large part of the chat needs rebuilding and there’s time to finish.
+
+When you press **Send**, the backend forwards your message immediately.
+It can use KVCue’s worker recommendation if one is ready.
 
 <p align="center">
   <a href="https://mnguetsa.github.io/kvcue/architecture/"><img src="docs/assets/architecture.svg" width="540" alt="KVCue warms worker A for this chat. The router sends the follow-up to A and other chats to worker B."></a>
 </p>
 
-One KVCue controller can prepare prefixes on [multiple vLLM workers](https://mnguetsa.github.io/kvcue/multi-worker/), one target per hint.
+One controller supports [multiple vLLM workers](https://mnguetsa.github.io/kvcue/multi-worker/) and warms at most one per hint.
 [NVIDIA Dynamo and LMCache](https://mnguetsa.github.io/kvcue/architecture/) are optional for routing and KV storage.
 
 ## Quickstart
@@ -67,7 +70,9 @@ kvcue init
 
 The smart demo reuses **7,680 synthetic tokens**. Shadow mode records
 `would_warm` and prepares none. `kvcue init` creates `kvcue.toml` in shadow
-mode. [Connect a vLLM worker and send your first hint](https://mnguetsa.github.io/kvcue/quickstart/).
+mode. [Connect vLLM](https://mnguetsa.github.io/kvcue/quickstart/) and
+[enable automatic cache detection](https://mnguetsa.github.io/kvcue/automatic-residency/).
+Without events or a trusted estimate, KVCue skips preparation by default.
 
 ## Results
 
@@ -81,8 +86,8 @@ least 7,680 tokens with the previous turn.
 | Idle A100s, fully evicted, six paired tests | 190.81 ms | 75.35 ms | **60.5%** |
 
 The simulation retained background traffic. The A100 tests pinned workers
-and prepared the prefix before submission. The packaged release still needs
-workload-specific validation. [Methods, p95 and limitations](https://mnguetsa.github.io/kvcue/benchmarking/).
+and prepared the prefix before submission. These results predate automatic
+worker selection. [Methods, p95 and limitations](https://mnguetsa.github.io/kvcue/benchmarking/).
 
 ## Documentation
 

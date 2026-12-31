@@ -7,9 +7,9 @@ from kvcue.prometheus import render_metrics
 
 def test_stable_series_before_first_hint():
     empty = render_metrics("active", {})
-    assert empty.count("# HELP ") == empty.count("# TYPE ") == 6
+    assert empty.count("# HELP ") == empty.count("# TYPE ") == 7
     rows = [line for line in empty.splitlines() if not line.startswith("#")]
-    assert len(rows) == len(set(rows)) == 22
+    assert len(rows) == len(set(rows)) == 23
     assert all(float(row.split()[-1]) == 0 for row in rows)
 
 
@@ -18,6 +18,7 @@ def test_decisions_count_only_final_outcomes():
         "shadow",
         {
             "hints": 6,
+            "residency_estimates": 4,
             "short_history": 2,
             "queued": 4,
             "would_warm": 3,
@@ -28,6 +29,7 @@ def test_decisions_count_only_final_outcomes():
     )
     lines = text.splitlines()
     assert 'kvcue_hints_total{mode="shadow"} 6' in lines
+    assert 'kvcue_residency_estimates_total{mode="shadow"} 4' in lines
     assert 'kvcue_decisions_total{mode="shadow",decision="short_history"} 2' in lines
     assert 'kvcue_decisions_total{mode="shadow",decision="would_warm"} 3' in lines
     assert 'kvcue_decisions_total{mode="shadow",decision="busy"} 0' in lines

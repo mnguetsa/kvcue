@@ -21,7 +21,7 @@ Issues = "https://github.com/mnguetsa/kvcue/issues"
 Security = "https://github.com/mnguetsa/kvcue/security/policy"
 
 [project.optional-dependencies]
-server = ["starlette>=0.49.1,<2", "uvicorn>=0.35,<1"]
+server = ["starlette>=0.49.1,<2", "uvicorn>=0.35,<1", "msgspec>=0.19,<1", "pyzmq>=26,<28"]
 
 [project.scripts]
 kvcue = "kvcue.cli:main"

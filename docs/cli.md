@@ -21,8 +21,9 @@ kvcue demo --mode shadow
 ```
 
 The demo registers a synthetic 7,680-token history on an idle in-memory
-worker. It sends a typing hint for a known cache miss and waits for the
-outcome. It reads no configuration and needs no GPU, credentials or network.
+worker. It sends a typing hint without a cache estimate. KVCue checks
+the simulated cache and detects a miss in each enabled mode. The demo
+reads no configuration and needs no GPU, credentials or network.
 
 | `--mode` | Immediate decision | Final counter | `reused_tokens` |
 | --- | --- | --- | ---: |
@@ -31,9 +32,10 @@ outcome. It reads no configuration and needs no GPU, credentials or network.
 | `shadow` | `queued` | `would_warm` | 0 |
 | `off` | `off` | `off` | 0 |
 
-The JSON field `decision` records admission. Check `metrics` for the final
-outcome. The demo measures reuse in a test double. See the [benchmarking
-guide](benchmarking.md) for latency measurements.
+`decision` records admission. After the check, `placement` reports the
+selected worker and its current cached-token estimate (`null` in off mode).
+Check `metrics` for the final outcome. See the [benchmarking guide](benchmarking.md)
+for latency measurements with an inference worker.
 
 ## init
 
@@ -48,7 +50,9 @@ error and preserves it.
 
 The template enables typing and resume hints, text decision logs and
 one worker at `http://127.0.0.1:8000`. Set its `model` and `base_url`
-to match your [vLLM setup](quickstart.md).
+to match your [vLLM setup](quickstart.md). To let KVCue estimate cached
+tokens, configure [automatic cache estimates](configuration.md#automatic-cache-estimates)
+for each worker.
 
 ## check
 
@@ -65,9 +69,11 @@ every configured worker, then exits. Expect `Ready in shadow mode` with
 the template. In `off` mode, KVCue validates the configuration but skips
 worker health checks.
 
-A successful check covers reachability in enabled modes. Verify worker
-metrics, model selection and [actual prefix reuse](verification.md) before
-[enabling warm-ups](deployment.md).
+A successful check covers worker reachability. To verify the event stream,
+run `kvcue serve`, [send a hint](api.md#send-a-typing-hint) without
+`cached_tokens` and inspect [tenant counters](monitoring.md#tenant-counters).
+Verify worker metrics, model selection and [actual prefix reuse](verification.md)
+before [enabling warm-ups](deployment.md).
 
 ## serve
 

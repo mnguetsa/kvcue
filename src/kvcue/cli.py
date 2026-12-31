@@ -10,14 +10,22 @@ from importlib.metadata import version
 from importlib.resources import files
 from pathlib import Path
 
-from . import KVCue, Settings, VLLMBackend
+from . import KVCue, Settings, VLLMBackend, VLLMEvents
 
 
 class _Memory:
     """Small deterministic backend for the offline smoke test."""
 
+    block_size = 16
+
     def __init__(self):
         self.items = set()
+
+    async def start(self):
+        pass
+
+    def estimate(self, token_ids, *, cache_salt):
+        return len(token_ids) if (cache_salt, token_ids) in self.items else 0
 
     async def busy(self):
         return False
@@ -34,10 +42,11 @@ class _Memory:
 
 async def demo(mode):
     backend = _Memory()
-    async with KVCue({"default": backend}, settings=Settings(mode=mode)) as cue:
+    workers = {"default": backend}
+    async with KVCue(workers, settings=Settings(mode=mode), residency=workers) as cue:
         tokens = tuple(range(7680))
         key = cue.register("demo", tokens)
-        decision = cue.hint("demo", key, cached_tokens=0)
+        decision = cue.hint("demo", key, event="typing")
         await cue.drain()
         reused = (cue.cache_salt("demo"), tokens) in backend.items
         if reused != (mode in ("active", "smart")):
@@ -48,6 +57,7 @@ async def demo(mode):
                     backend="in-memory",
                     mode=mode,
                     decision=decision,
+                    placement=cue.placement("demo", key),
                     reused_tokens=len(tokens) if reused else 0,
                     metrics=cue.metrics("demo"),
                 ),
@@ -91,7 +101,7 @@ def load_service(path: Path):
         config = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raise ValueError("could not read a valid TOML configuration") from None
-    if set(config) - {"settings", "tenants", "workers", "observability"}:
+    if set(config) - {"settings", "tenants", "workers", "observability", "residency"}:
         raise ValueError("unknown configuration table")
     obs = config.get("observability", {})
     if not isinstance(obs, dict) or set(obs) - {"decision_log", "metrics_token_env"}:
@@ -111,18 +121,35 @@ def load_service(path: Path):
     auth = {_secret(name): tenant for tenant, name in tenants.items()}
     if len(auth) != len(tenants):
         raise ValueError("use distinct tenant credentials")
+    limits = config.get("residency", {})
+    if not isinstance(limits, dict) or set(limits) - {"max_blocks_per_worker", "stale_seconds"}:
+        raise ValueError("invalid residency settings")
+    sources = {}
     backends = {}
     for worker, spec in workers.items():
         required = {"base_url", "model"}
-        if not isinstance(spec, dict) or not required <= spec.keys() <= required | {"api_key_env"}:
-            raise ValueError("each worker needs base_url, model and optionally api_key_env")
+        allowed = required | {"api_key_env", "kv_events_endpoint", "kv_events_topic"}
+        if not isinstance(spec, dict) or not required <= spec.keys() <= allowed:
+            raise ValueError("invalid worker settings, check base_url and model")
+        if "kv_events_endpoint" in spec:
+            sources[worker] = VLLMEvents(
+                spec["kv_events_endpoint"],
+                topic=spec.get("kv_events_topic", "kv"),
+                block_size=settings.block_size,
+                max_blocks=limits.get("max_blocks_per_worker", 65536),
+                stale_seconds=limits.get("stale_seconds", 60.0),
+            )
+        elif "kv_events_topic" in spec:
+            raise ValueError("kv_events_topic requires kv_events_endpoint")
         secret = _secret(spec["api_key_env"]) if "api_key_env" in spec else None
         if secret is not None and (secret in auth or secret == metrics_token):
             raise ValueError("use a separate credential for vLLM")
         backends[worker] = VLLMBackend(
             spec["base_url"], spec["model"], api_key=secret, timeout=settings.timeout_seconds
         )
-    cue = KVCue(backends, settings=settings, on_decision=log)
+    if limits and not sources:
+        raise ValueError("residency settings require worker event endpoints")
+    cue = KVCue(backends, settings=settings, residency=sources or None, on_decision=log)
     return cue, create_app(cue, auth, metrics_token=metrics_token)
 
 

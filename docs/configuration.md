@@ -36,8 +36,8 @@ setting names cause a configuration error.
   Supply at least one tenant and stay within `max_tenants`.
 - **`[workers.<name>]`** defines one directly addressable worker. Give it
   a `base_url` and the name of the served `model`. Use HTTPS outside
-  loopback. A trailing `/v1` is optional. The application must specify
-  the worker at registration if there is no worker named `default`.
+  loopback. A trailing `/v1` is optional. Without KV events, specify
+  the worker at registration or configure a worker named `default`.
 - **`api_key_env`** optionally names the environment variable containing
   the worker's bearer credential. Use a separate credential from the
   application and monitoring tokens.
@@ -48,6 +48,35 @@ as `VLLM_API_KEY`. Keep secret values outside the file.
 
 See the [two-worker configuration](multi-worker.md#configure-the-http-service)
 for a complete example with named vLLM endpoints.
+
+### Automatic cache estimates
+
+To send hints with just a handle and event, [enable KV events in vLLM](automatic-residency.md).
+Give every worker a distinct direct `base_url` and a separate socket.
+Add these keys to each worker table.
+
+```toml
+kv_events_endpoint = "ipc:///run/kvcue/worker-a.sock"
+kv_events_topic = "kv"
+```
+
+Use an absolute path in a private directory accessible to KVCue and the
+worker. The stream contains prompt token IDs and tenant salts. Match the
+publisher's topic exactly. KVCue defaults to `"kv"` and accepts `""`.
+All workers must serve the same model and publish events. In `[settings]`,
+match `block_size` to the workers and omit `assume_evicted_after_seconds`.
+
+Optional limits apply to each worker's in-memory index.
+
+```toml
+[residency]
+max_blocks_per_worker = 65536
+stale_seconds = 60
+```
+
+By default, KVCue tracks up to 65,536 entries per worker. Estimates expire
+after 60 seconds without fresh GPU events. Exceeding capacity invalidates
+the index. KVCue skips preparation if no worker has a usable estimate.
 
 ### Observability
 
@@ -64,7 +93,7 @@ See [monitoring](monitoring.md) for log examples and Prometheus setup.
 | --- | --- | --- |
 | `shadow` (default) | Apply smart eligibility and load checks. Record `would_warm` if all pass. | No |
 | `smart` | Check history, estimated missing tokens, available time and load. Learn timing from successful attempts. | Yes |
-| `active` | Require an explicit cache estimate and use the fixed missing-token and timing thresholds. Skip history length, missing fraction and learned timing checks. | Yes |
+| `active` | Require an automatic or explicit estimate and use fixed missing-token and timing thresholds. Skip history length, missing fraction and learned timing checks. | Yes |
 | `off` | Return `off` before looking up the handle or contacting a worker. | No |
 
 `allowed_hints` controls which events qualify. The SDK and an omitted
@@ -84,15 +113,14 @@ All three tests must pass.
 | `min_history_tokens` | 4,096 | Minimum full-block history in smart and shadow modes. |
 | `min_missing_tokens` | 4,096 | Minimum missing tokens in every enabled mode. |
 | `min_missing_fraction` | 0.5 | Minimum missing share in smart and shadow modes, between 0 and 1 inclusive. |
-| `assume_evicted_after_seconds` | Unset | In smart or shadow mode, optionally assume a full miss once registration reaches this age and the cache estimate is unknown. |
+| `assume_evicted_after_seconds` | Unset | Without KV events, smart or shadow mode can assume a full miss once the registration reaches this age and the estimate is unknown. Must be shorter than `ttl_seconds`. |
 
-The gateway provides `cached_tokens` for the registered prefix on the
-target worker. Supply `0` only for a known miss. Omit the estimate if
-unknown. By default KVCue returns `unknown_residency` in that case.
-An age estimate is a heuristic and must be shorter than `ttl_seconds`.
-An explicit cache estimate always takes precedence.
+Omit `cached_tokens` to use KV events. With a pinned or single worker,
+the gateway can override detection with a trusted estimate. Use `0` only
+for a known miss. Without an estimate or age assumption, KVCue records
+`unknown_residency` and skips preparation.
 
-| Registered tokens | Cached tokens | Missing tokens | Default smart decision before timing and load checks |
+| Registered tokens | Cached tokens | Missing tokens | Default smart history and cache checks |
 | ---: | ---: | ---: | --- |
 | 2,048 | 0 | 2,048 | `short_history` |
 | 8,192 | 6,144 | 2,048 | `resident_or_short` |
@@ -116,9 +144,9 @@ min_missing_fraction = 0.5
 
 The initial estimate in milliseconds is
 `setup_ms + ms_per_token × missing_tokens`. For 4,096 missing tokens,
-the default estimate is **161.44 ms**. A hint with just 100 ms of notice
-returns `too_late`. The budget is the shortest of the hint's `lead_ms`,
-the remaining handle lifetime and `timeout_seconds`, converted to a common unit.
+the default estimate is **161.44 ms**, so 100 ms of notice is too late.
+The budget is the shortest of the hint's `lead_ms`, the remaining handle
+lifetime and `timeout_seconds`, converted to a common unit.
 
 | Setting | Default | Meaning |
 | --- | ---: | --- |
@@ -132,9 +160,11 @@ starts at 1. After each successful warm-up, KVCue blends the old multiplier
 with the observed duration divided by the initial estimate. The sample
 ratio is capped at 4 and the multiplier stays at least 1.
 
-Smart and shadow modes check the time budget again after the worker
-reports its load. A hint can therefore return `queued` and later finish
-as `busy` or `too_late_after_check`. Shadow mode collects no warm-up timings.
+With an explicit estimate, KVCue can reject a hint immediately as `too_late`.
+Smart and shadow modes check the remaining time after reading worker load,
+as does active mode with automatic estimates. A hint can therefore return
+`queued` and later finish as `too_late_after_check`. Shadow mode collects
+no warm-up timings.
 
 ## Capacity and lifetime
 

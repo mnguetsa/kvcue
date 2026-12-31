@@ -3,10 +3,13 @@
 import asyncio
 import json
 import runpy
+import time
 from pathlib import Path
 
 import httpx
 import pytest
+
+from kvcue import KVCue, VLLMEvents
 
 main = runpy.run_path(str(Path(__file__).resolve().parents[1] / "examples/chat_vllm.py"))["main"]
 
@@ -125,4 +128,74 @@ def test_reject_remote_http_before_sending_tokens(worker, monkeypatch):
     requests, transport = worker
     monkeypatch.setenv("VLLM_BASE_URL", "http://worker.test")
     assert main([], transport=transport()) == 1
+    assert not requests
+
+
+@pytest.mark.parametrize("evicted", [False, True])
+def test_automatic_chat_uses_events_from_the_previous_demand(worker, monkeypatch, capsys, evicted):
+    requests, transport = worker
+    responder = transport()
+    endpoint = "ipc:///private/path/kv.sock"
+    feed = None
+    hint = KVCue.hint
+
+    def handle_only(self, tenant, handle, *, event):
+        return hint(self, tenant, handle, event=event)
+
+    async def start(self):
+        nonlocal feed
+        assert self.endpoint == endpoint
+        feed = self
+
+    async def respond(request):
+        response = await responder.handle_async_request(request)
+        if request.url.path == "/v1/completions":
+            body = json.loads(request.content)
+            if len(body["prompt"]) == 8226:
+                # The worker caches full blocks of the first ordinary request.
+                blocks = len(body["prompt"]) // 16
+                store = {
+                    "type": "BlockStored",
+                    "medium": "GPU",
+                    "block_size": 16,
+                    "block_hashes": list(range(blocks)),
+                    "parent_block_hash": None,
+                    "token_ids": body["prompt"][: blocks * 16],
+                    "extra_keys": [[body["cache_salt"]]] + [None] * (blocks - 1),
+                }
+                events = [store]
+                if evicted:
+                    events.append(
+                        {
+                            "type": "BlockRemoved",
+                            "medium": "GPU",
+                            "block_hashes": list(range(blocks)),
+                        }
+                    )
+                feed.index.ingest(1, [time.time(), events, 0])
+        return response
+
+    monkeypatch.setattr(KVCue, "hint", handle_only)
+    monkeypatch.setattr(VLLMEvents, "start", start)
+    args = ["--mode", "smart", "--kv-events-endpoint", endpoint]
+    assert main(args, transport=httpx.MockTransport(respond)) == 0
+    output = capsys.readouterr().out
+    resume, typing = map(json.loads, output.splitlines())
+    assert resume["outcome"] == "unknown_residency" and resume["placement_at_send"] is None
+    assert typing["outcome"] == ("completed" if evicted else "resident_or_short")
+    assert typing["placement_at_send"] == {
+        "worker": "default",
+        "cached_tokens": 0 if evicted else 8224,
+    }
+    calls = [r for r in requests if "prompt" in r]
+    assert [r["max_tokens"] for r in calls] == ([32, 1, 32] if evicted else [32, 32])
+    assert len({r["cache_salt"] for r in calls}) == 1
+    assert not any(term in output for term in (endpoint, calls[0]["cache_salt"], "secret"))
+
+
+def test_reject_invalid_event_endpoint_before_sending_tokens(worker, capsys):
+    requests, transport = worker
+    assert main(["--kv-events-endpoint", "tcp://secret"], transport=transport()) == 1
+    output = capsys.readouterr().out
+    assert "private IPC" in output and "secret" not in output
     assert not requests

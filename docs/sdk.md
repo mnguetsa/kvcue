@@ -55,21 +55,57 @@ checking worker load. See [recipes](recipes.md) for a gateway integration.
 
 ## Controller lifecycle
 
-`KVCue(backends, *, settings=None, on_decision=None)`
+`KVCue(backends, *, settings=None, residency=None, on_decision=None)`
 
 | Argument | Meaning |
 | --- | --- |
 | `backends` | Nonempty mapping of worker names to `Backend` implementations. The controller owns their lifetime. |
 | `settings` | Immutable [Settings](configuration.md). Defaults to `shadow` mode and the `typing` event. |
+| `residency` | Optional mapping of the same worker names to cache estimate sources. Each source must match `settings.block_size`. |
 | `on_decision` | Optional synchronous callback for each final hint outcome. |
 
 Keep one controller alive on a single asyncio event loop across turns.
 The controller stores handles, cache salts, timing estimates and counters
 in process memory. A new controller starts empty.
 
-Use `async with` as above or call `await cue.aclose()` at application
-shutdown. Shutdown stops new registrations and hints, cancels remaining
-attempts, releases stored history and closes the backends.
+Use `async with` as above or call `await cue.start()` at startup and
+`await cue.aclose()` at shutdown. Startup launches configured event
+listeners. Shutdown cancels pending attempts, releases stored history
+and closes the listeners and backends.
+
+## Automatic cache estimates
+
+Install the [server extra](installation.md) and follow the
+[vLLM event setup](automatic-residency.md). Give each worker a separate
+private IPC socket. In your application's startup code, create a
+controller for the workers serving the same model.
+
+```python
+from kvcue import KVCue, VLLMBackend, VLLMEvents
+
+model = "Qwen/Qwen3-0.6B"
+workers = {
+    "worker_a": VLLMBackend("http://127.0.0.1:8000", model),
+    "worker_b": VLLMBackend("http://127.0.0.1:8001", model),
+}
+events = {
+    "worker_a": VLLMEvents("ipc:///run/kvcue/worker-a.sock", topic="kv"),
+    "worker_b": VLLMEvents("ipc:///run/kvcue/worker-b.sock", topic="kv"),
+}
+cue = KVCue(workers, residency=events, on_decision=print)
+```
+
+After `await cue.start()`, use `cue.cache_salt(tenant)` for inference from
+the first turn. Save `handle = cue.register(tenant, token_ids)` after the
+turn and call `cue.hint(tenant, handle, event="typing")` when typing starts.
+KVCue estimates cached tokens and checks the workers with the longest
+matching prefixes first. In `shadow` mode this example prints decisions
+and skips generation.
+
+`VLLMEvents(endpoint, *, topic="kv", block_size=16, max_blocks=65536, stale_seconds=60.0)`
+accepts the publisher's exact topic, including `""`. The last two options
+bound [index size and freshness](configuration.md#automatic-cache-estimates).
+Leave `assume_evicted_after_seconds` unset when using event sources.
 
 ## Register and reuse a prefix
 
@@ -84,7 +120,7 @@ lifetime of the controller.
 
 ### register
 
-`cue.register(tenant, token_ids, worker="default") -> str`
+`cue.register(tenant, token_ids, worker=None) -> str`
 
 After an authorized turn finishes, pass the exact prompt token IDs as a
 list or tuple of nonnegative integers below `2**31`. Match the target
@@ -92,10 +128,10 @@ worker's model, tokenizer and chat template. The input must contain at
 least one full block and fit within `max_prefix_tokens`. KVCue copies
 complete blocks into memory and returns an opaque handle.
 
-Store that handle against the authenticated conversation on the server.
-Register a fresh handle when the history or target changes. For a cache
-hit, the next request must reach the prepared worker with the same salt
-and matching token prefix while the cache is still available.
+Specify `worker` to pin the handle. With event sources, omitting `worker`
+lets KVCue choose at hint time. Without them, omission selects `"default"`.
+Store the handle with the authenticated conversation on the server.
+Register a fresh handle when the history or pinned target changes.
 
 ### hint
 
@@ -108,13 +144,25 @@ as the message arrives, regardless of the decision.
 | Argument | Meaning |
 | --- | --- |
 | `event` | An allowed event name. Include `"resume"` in `allowed_hints` to support reopened chats. |
-| `cached_tokens` | Nonnegative integer estimate of reusable tokens on the selected worker. Pass `0` for a known miss or `None` for unknown residency. |
+| `cached_tokens` | Leave as `None` to use event sources. A nonnegative integer overrides detection for a pinned or single worker. Pass `0` only for a known miss. |
 | `lead_ms` | Estimated time until submission, an integer from 1 to 60,000 milliseconds. |
+
+### placement
+
+`cue.placement(tenant, handle) -> dict[str, str | int] | None`
+
+Returns the worker selected using event sources and its latest estimate,
+for example `{"worker": "worker_a", "cached_tokens": 7680}`. Returns `None`
+if no recommendation or current estimate is available. The lookup is
+synchronous and never waits for a check or warm-up. To reuse a prefix,
+the gateway must send the real request to the same worker with matching
+tokens and salt. Keep a fallback route available.
 
 ## Hint decisions
 
 `queued` schedules asynchronous work. Other return values are final
-decisions. Use [admission settings](configuration.md) to tune thresholds.
+decisions. With event sources, KVCue checks estimates and worker load
+after queuing. Use [admission settings](configuration.md) to tune thresholds.
 
 | Immediate return | Meaning |
 | --- | --- |
@@ -122,7 +170,7 @@ decisions. Use [admission settings](configuration.md) to tune thresholds.
 | `ignored_event` | The event is outside the configured list. |
 | `unknown` | The handle is missing, expired or belongs to another tenant. |
 | `short_history` | The full-block prefix is below the minimum history length. |
-| `unknown_residency` | The cache estimate is absent and no age assumption applies. |
+| `unknown_residency` | No event sources, explicit estimate or applicable age assumption. |
 | `resident_or_short` | Too few tokens or too small a fraction of the history are missing. |
 | `too_late` | Estimated preparation time exceeds the current budget. |
 | `duplicate` | This handle has pending work or is cooling down. |
@@ -132,8 +180,11 @@ decisions. Use [admission settings](configuration.md) to tune thresholds.
 
 | Outcome after `queued` | Meaning |
 | --- | --- |
+| `unknown_residency` | No reliable automatic estimate is available. |
+| `resident_or_short` | The estimated missing prefix falls below a configured threshold. |
+| `capacity` | Other attempts have reserved all workers with usable estimates. |
 | `would_warm` | Shadow mode passed the checks and skipped generation. |
-| `busy` | The worker is occupied or KVCue could not establish that it was idle. |
+| `busy` | KVCue could not find a worker it could verify as idle. |
 | `too_late_after_check` | After the load check, the remaining time was too short. |
 | `completed` | The warm-up finished. Inspect the next inference request to confirm actual reuse. |
 | `timeout` | The deadline passed or the backend reported a timeout. |
@@ -214,3 +265,9 @@ direct inference destination. The offline example shows the interface.
 Use nonblocking I/O and let cancellation propagate. For a live worker,
 [verify vLLM cache reuse](verification.md) before
 [measuring the effect on latency](benchmarking.md).
+
+For a custom `Residency` source, expose `block_size`, async `start()` and
+`aclose()`, and synchronous `estimate(token_ids, *, cache_salt)`. Read
+local state only. Return the length of the contiguous cached prefix in
+tokens, rounded down to whole blocks. Scope matches to the supplied salt
+and return `None` for unknown residency.

@@ -20,6 +20,12 @@ def test_demo(monkeypatch, capsys, mode):
     invoke(monkeypatch, "demo", "--mode", mode)
     result = json.loads(capsys.readouterr().out)
     assert result["reused_tokens"] == (7680 if mode in ("smart", "active") else 0)
+    if mode != "off":
+        assert result["metrics"]["residency_estimates"] == 1
+        assert result["placement"] == {
+            "worker": "default",
+            "cached_tokens": result["reused_tokens"],
+        }
 
 
 def test_init_and_config(tmp_path, monkeypatch, capsys):
@@ -52,6 +58,65 @@ def test_reject_duplicate_secrets(tmp_path, monkeypatch):
     for name in ("KVCUE_APP_TOKEN", "SECOND"):
         monkeypatch.setenv(name, "placeholder-" * 3)
     with pytest.raises(ValueError, match="distinct"):
+        cli.load_service(config)
+
+
+@pytest.mark.parametrize(
+    ("origin", "model", "endpoint", "error"),
+    [
+        ("b.test", "chat", None, "source for each worker"),
+        ("b.test", "other", "b", "one model"),
+        ("b.test", "chat", "a", "distinct event source"),
+        ("a.test/v1/", "chat", "b", "distinct inference origin"),
+    ],
+)
+def test_invalid_automatic_workers(tmp_path, monkeypatch, origin, model, endpoint, error):
+    monkeypatch.setenv("KVCUE_APP_TOKEN", "a" * 32)
+    config = tmp_path / "kvcue.toml"
+    worker_b = f'kv_events_endpoint = "ipc:///run/kvcue/{endpoint}"' if endpoint else ""
+    config.write_text(
+        f"""
+        [tenants]
+        demo = "KVCUE_APP_TOKEN"
+        [workers.a]
+        base_url = "https://a.test"
+        model = "chat"
+        kv_events_endpoint = "ipc:///run/kvcue/a"
+        [workers.b]
+        base_url = "https://{origin}"
+        model = "{model}"
+        {worker_b}
+        """
+    )
+    with pytest.raises(ValueError, match=error):
+        cli.load_service(config)
+
+
+@pytest.mark.parametrize(
+    ("with_endpoint", "options", "error"),
+    [
+        (False, 'kv_events_topic = "kv"', "requires kv_events_endpoint"),
+        (False, 'kv_events_endpoint = "tcp://localhost:5557"', "private ipc"),
+        (False, "[residency]\nstale_seconds = 30", "require worker event endpoints"),
+        (True, "[residency]\nunknown = 1", "invalid residency settings"),
+        (True, "kv_events_topic = 123", "event topic"),
+        (True, "[settings]\nassume_evicted_after_seconds = 15", "age-based eviction"),
+        (True, "[residency]\nmax_blocks_per_worker = true", "index capacity"),
+        (True, "[residency]\nmax_blocks_per_worker = 0", "index capacity"),
+        (True, "[residency]\nstale_seconds = inf", "freshness"),
+        (True, "[residency]\nstale_seconds = 0", "freshness"),
+    ],
+)
+def test_invalid_residency_configuration(tmp_path, monkeypatch, with_endpoint, options, error):
+    monkeypatch.setenv("KVCUE_APP_TOKEN", "a" * 32)
+    config = tmp_path / "kvcue.toml"
+    if with_endpoint:
+        options = 'kv_events_endpoint = "ipc:///run/kvcue/a"\n' + options
+    config.write_text(
+        '[tenants]\ndemo = "KVCUE_APP_TOKEN"\n'
+        '[workers.a]\nbase_url = "https://a.test"\nmodel = "chat"\n' + options
+    )
+    with pytest.raises(ValueError, match=error):
         cli.load_service(config)
 
 

@@ -37,3 +37,11 @@ demo = "KVCUE_APP_TOKEN"
 base_url = "http://127.0.0.1:8000"
 model = "Qwen/Qwen3-0.6B"
 # api_key_env = "VLLM_API_KEY"
+# To let KVCue estimate cached tokens, enable KV events on vLLM and
+# set one distinct private IPC endpoint per worker. See the residency guide.
+# kv_events_endpoint = "ipc:///run/kvcue/worker-a.sock"
+# kv_events_topic = "kv"
+
+# [residency]
+# max_blocks_per_worker = 65536
+# stale_seconds = 60.0

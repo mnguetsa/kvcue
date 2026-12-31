@@ -47,8 +47,12 @@ appear, check `decision_log` or read [tenant counters](monitoring.md#tenant-coun
 
 - **`unknown`** — Check tenant and controller affinity. After a restart or
   expiry, register the history again and refresh the stored handle and salt.
-- **`unknown_residency`** — Supply a trusted estimate from the target
-  worker. Reserve `cached_tokens = 0` for a known miss.
+- **`unknown_residency`** — With [automatic detection](automatic-residency.md),
+  check the socket directory permissions, topic, block size, tenant salt,
+  freshness window and [tenant counters](monitoring.md#tenant-counters).
+  Send an ordinary salted prompt after startup. Health checks alone cannot
+  verify the stream. Without events, supply a trusted estimate for the
+  target worker. Reserve `cached_tokens = 0` for a known miss.
 - **`resident_or_short`** — Check both the number and fraction of missing
   tokens. A long history can still be mostly cached. See the
   [threshold examples](configuration.md#history-and-cache-thresholds).

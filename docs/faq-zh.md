@@ -20,7 +20,7 @@
 
 ## 不知道还有多少历史在缓存里怎么办？
 
-发送提示时省略 `cached_tokens`。只有确认目标实例完全未命中缓存时才填 `0`。默认情况下，KVCue 会跳过缓存状态未知的请求，返回 `unknown_residency`。也可以设置[时间阈值](configuration.md#history-and-cache-thresholds)，让智能模式和影子模式在注册时间超过阈值后假定缓存已被淘汰。
+[启用 vLLM 缓存事件](automatic-residency.md)后，应用后端只需发送句柄和事件类型。KVCue 会估算各实例可复用的历史长度，并优先推荐缓存匹配最长的空闲实例。若无法可靠估算，KVCue 会跳过预热并记录 `unknown_residency`。未启用事件时，可提供可信估算或设置[时间阈值](configuration.md#history-and-cache-thresholds)。只有确认完全未命中时才填 `cached_tokens=0`。
 
 ## 浏览器会发送草稿吗？
 

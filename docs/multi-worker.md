@@ -1,15 +1,38 @@
 # Multi-worker deployment
 
-One KVCue controller can serve several vLLM workers. **Your gateway
-chooses one worker when it registers a history.** Every hint for the
-returned handle targets that worker. The router still handles the user's
-message, even when preparation is skipped.
+One controller can recommend **one idle vLLM worker per hint** using
+cache events. You can also pin a conversation to a specific worker.
+The router still handles the user's message, even when preparation is skipped.
 
 ![The gateway targets vLLM worker A for preparation. The router sends this chat to A and other chats to worker B.](assets/architecture.svg)
 
 The dashed path shows optional preparation for this chat. The solid
 paths show ordinary inference. Other conversations can target B for
 both preparation and inference.
+
+## Let KVCue choose
+
+Follow [automatic cache detection](automatic-residency.md) on one host.
+Start a second independent worker on port `8001` with the same model and
+topic, a separate GPU and `ipc:///run/kvcue/worker-b.sock` as its
+`--kv-events-config` endpoint. Add this table to `kvcue-events.toml`.
+
+```toml
+[workers.worker_b]
+base_url = "http://127.0.0.1:8001"
+model = "Qwen/Qwen3-0.6B"
+kv_events_endpoint = "ipc:///run/kvcue/worker-b.sock"
+kv_events_topic = "kv"
+```
+
+Omit `worker` when registering. Send only the handle and `typing` event.
+KVCue considers workers with reliable estimates, starting with the longest
+cached prefix. It skips busy workers and can check another within the same
+time budget. Only one can receive a warm-up. Your router can use
+[`POST /v1/placement`](api.md#read-a-worker-recommendation) before Send.
+
+For embedded use, see the [two-worker SDK example](sdk.md#automatic-cache-estimates).
+The following examples show **pinned targets** without event streams.
 
 ## Try two workers without GPUs
 
@@ -30,7 +53,7 @@ warmups worker_a=1 worker_b=1
 
 The example uses two in-memory workers and three synthetic histories.
 The last hint targets busy A while B is idle. B's warm-up count stays at
-one because KVCue never retries the hint on a different worker. The counts
+one because the handle is pinned to A. The counts
 show dispatch decisions. To measure cache hits, [verify reuse](verification.md)
 on the inference worker.
 
@@ -167,19 +190,18 @@ kill "$KVCUE_PID"
 
 ## Keep the follow-up on the prepared worker
 
-1. **Register.** Ask your placement logic which worker should serve the
-   next turn. Register the completed prompt there. Keep all calls for
-   that handle on the same KVCue controller process.
-2. **Hint.** Estimate residency on that specific worker. Use `cached_tokens=0`
-   only for a known miss. Omit an unknown estimate and smart mode skips
-   the hint by default.
+1. **Register.** Pin the prompt to a worker or enable automatic selection.
+   Keep calls for that handle on the same KVCue controller process.
+2. **Hint.** Let KVCue estimate residency from events. For a pinned worker,
+   you can also provide a trusted estimate. Use `cached_tokens=0` only for
+   a known miss.
 3. **Send.** Route to that worker when it has capacity. Use the same
    token prefix and tenant salt. Verify the destination and inspect
    `usage.prompt_tokens_details.cached_tokens` on the real response.
 4. **Change targets.** If the router serves the user on B instead of A,
    the blocks warmed on A may be unavailable. Retire the obsolete handle
    with `forget` and register the updated prompt for the new target.
-   A hint cannot reassign an existing handle.
+   A hint cannot reassign a pinned handle.
 
 ### NVIDIA Dynamo
 
@@ -196,6 +218,10 @@ measure how often hints and follow-ups would reach the same worker.
 
 ### Separate machines or containers
 
+- Automatic detection requires a private local IPC socket per worker.
+  Containers on the same host can share the socket directory with restricted
+  permissions. For separate hosts, use a local controller per host or pin
+  the target and provide estimates through the gateway.
 - Replace loopback with distinct private HTTPS origins such as
   `https://worker-a.internal` and `https://worker-b.internal`. Each must
   reach one specific replica. A shared load-balanced URL can route
@@ -213,7 +239,7 @@ measure how often hints and follow-ups would reach the same worker.
 
 | Situation | What happens |
 | --- | --- |
-| A reports running or queued requests while B is idle | The hint for A finishes as `busy`. The gateway may still route the message to B. |
+| A reports running or queued requests while B is idle | An automatic hint can select B if its cache estimate is known. A hint pinned to A finishes as `busy`. |
 | A check or warm-up is pending for the same tenant or worker | A new attempt can return `capacity`. Distinct tenants can prepare on different workers concurrently. |
 | A worker is unhealthy | `kvcue check` fails and `/readyz` returns 503 in enabled modes. Continue normal inference independently of KVCue. |
 | A worker consistently takes longer to warm | Smart mode learns a separate timing adjustment for each tenant and worker. |

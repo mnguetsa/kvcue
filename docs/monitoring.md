@@ -40,7 +40,7 @@ cache statistics can confirm reuse.
 | `completed` | A smart or active warm-up finished. Check the follow-up’s cached tokens. |
 | `off`, `ignored_event` | Check the mode and enabled events. |
 | `unknown` | Verify the handle, tenant, expiry and controller affinity. |
-| `unknown_residency` | Supply a trusted cache estimate. Use zero only for a known miss. |
+| `unknown_residency` | Check [KV event setup and freshness](automatic-residency.md). Without events, supply a trusted estimate or omit it to skip. Use zero only for a known miss. |
 | `short_history`, `resident_or_short` | Check the history length, missing tokens and missing fraction. |
 | `too_late`, `too_late_after_check` | The time budget was insufficient before or after the load check. |
 | `busy` | vLLM reported active or queued requests, or the connector could not verify idle status. |
@@ -59,6 +59,17 @@ request JSON counters for that token’s tenant.
 printf 'Authorization: Bearer %s\n' "$KVCUE_APP_TOKEN" |
   curl -fsS -H @- http://127.0.0.1:8787/v1/metrics
 ```
+
+With KV events enabled, `residency_estimates` counts hints for which
+KVCue found at least one usable worker estimate. A missing counter means
+zero. An estimate of zero cached tokens counts, as does a fully cached
+prefix. Multiple workers still count once per hint. Hints with an explicit
+`cached_tokens` value bypass event lookup.
+
+To check the stream, send a hint for an eligible history without
+`cached_tokens` and compare counters after the decision. If `queued` and
+`unknown_residency` increase while `residency_estimates` stays flat,
+check the socket path, topic and [index limits](configuration.md#automatic-cache-estimates).
 
 ## Prometheus
 
@@ -98,6 +109,7 @@ Each series carries the controller’s `mode`. Counters reset on restart.
 | Metric | What it measures |
 | --- | --- |
 | `kvcue_hints_total` | Valid hints received |
+| `kvcue_residency_estimates_total` | Hints with at least one usable automatic cache estimate |
 | `kvcue_decisions_total` | Final outcomes by `decision` |
 | `kvcue_prepared_tokens_total` | History tokens in completed warm-ups |
 | `kvcue_warm_seconds_total` | Time spent on completed warm-ups |

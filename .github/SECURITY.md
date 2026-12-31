@@ -30,6 +30,8 @@ For non-sensitive bugs and setup questions, use
   forwarding activity. Store handles, salts and credentials on the server.
 - Give each tenant a distinct application token. Use separate credentials
   for worker access and monitoring.
+- Keep vLLM KV event sockets in a private local directory. Events can
+  expose prompt token IDs and tenant salts. Never log or share raw frames.
 - [Verify cache isolation](https://mnguetsa.github.io/kvcue/verification/)
   on a staging worker before enabling smart mode. If a different tenant
   reuses the test prefix, pause the rollout and investigate privately.

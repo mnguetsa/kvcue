@@ -66,6 +66,7 @@ def test_liveness_readiness_and_shutdown(cue):
                 result = await session.get("/readyz")
                 assert result.status_code == status
                 assert _TOKEN not in result.text
+        cue.start.assert_awaited_once_with()
         cue.aclose.assert_awaited_once_with()
 
     asyncio.run(run())
@@ -84,7 +85,7 @@ def test_shutdown_redacts_backend_exceptions(cue):
 
 
 def test_authentication_precedes_parsing_and_metrics(cue, call):
-    for path in ("prefixes", "hints", "cancel", "forget"):
+    for path in ("prefixes", "hints", "placement", "cancel", "forget"):
         result = call("POST", f"/v1/{path}", content="not JSON")
         assert result.status_code == 401
         assert result.headers["www-authenticate"] == "Bearer"
@@ -109,7 +110,7 @@ def test_registration_contract(cue, call):
         assert result.status_code == 201
         assert result.json() == {"handle": "opaque", "cache_salt": "private-salt"}
         assert result.headers["cache-control"] == "no-store"
-        cue.register.assert_called_with("alpha", ids, worker=options.get("worker", "default"))
+        cue.register.assert_called_with("alpha", ids, worker=options.get("worker"))
         cue.cache_salt.assert_called_with("alpha")
 
 
@@ -219,6 +220,10 @@ def test_tenant_isolation_and_idempotent_cleanup():
         ("hints", {"handle": "h", "lead_ms": 60001}),
         ("hints", {"handle": "h", "cached_tokens": 0, "lead_ms": False}),
         ("hints", {"handle": "h", "cached_tokens": 0, "draft": "secret"}),
+        ("placement", {}),
+        ("placement", {"handle": ""}),
+        ("placement", {"handle": "h", "tenant": "beta"}),
+        ("placement", {"handle": "h", "worker": "other"}),
         ("cancel", {"handle": ""}),
         ("forget", {"handle": "h", "worker": "unknown"}),
     ],

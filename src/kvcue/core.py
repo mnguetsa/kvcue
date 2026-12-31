@@ -22,6 +22,18 @@ class Backend(Protocol):
     async def aclose(self) -> None: ...
 
 
+class Residency(Protocol):
+    """Local, tenant-scoped observations for one direct worker."""
+
+    block_size: int
+
+    async def start(self) -> None: ...
+
+    def estimate(self, token_ids: tuple[int, ...], *, cache_salt: str) -> int | None: ...
+
+    async def aclose(self) -> None: ...
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """Conservative defaults for a pilot. Tune service estimates per model."""
@@ -99,12 +111,13 @@ class _Tenant:
 @dataclass(slots=True, repr=False)
 class _Prefix:
     tenant: str
-    worker: str
+    worker: str | None
     tokens: tuple[int, ...]
     registered_at: float
     expires: float
     timer: asyncio.TimerHandle
     retry_at: float = 0
+    selected: str | None = None
 
 
 def _name(value):
@@ -120,6 +133,7 @@ class KVCue:
         backends: Mapping[str, Backend],
         *,
         settings: Settings | None = None,
+        residency: Mapping[str, Residency] | None = None,
         on_decision: Callable[[dict[str, str | int | None]], None] | None = None,
     ) -> None:
         if not backends:
@@ -129,10 +143,29 @@ class KVCue:
         self.settings = settings or Settings()
         self._on_decision = on_decision
         self._backends = dict(backends)
+        self._residency = dict(residency or {})
+        if residency is not None:
+            if self._residency.keys() != self._backends.keys() or any(
+                source.block_size != self.settings.block_size for source in residency.values()
+            ):
+                raise ValueError("configure a matching residency source for each worker")
+            endpoints = {getattr(source, "endpoint", id(source)) for source in residency.values()}
+            if len(endpoints) != len(residency):
+                raise ValueError("use a distinct event source per worker")
+            origins = {getattr(b, "origin", id(b)) for b in self._backends.values()}
+            if len(origins) != len(self._backends):
+                raise ValueError("use a distinct inference origin per worker")
+            models = {getattr(backend, "model", None) for backend in self._backends.values()}
+            if len(models) != 1:
+                raise ValueError("automatic worker selection requires one model")
+            if self.settings.assume_evicted_after_seconds is not None:
+                raise ValueError("cannot combine residency sources and age-based eviction")
         self._tenants: dict[str, _Tenant] = {}
         self._entries: dict[str, _Prefix] = {}
         self._jobs: dict[str, asyncio.Task] = {}
-        self._reserved: set[tuple[str, str]] = set()
+        # A tenant owns at most one attempt. Selection can move its reservation
+        # between workers, but never hold more than one worker at a time.
+        self._reserved: dict[str, str | None] = {}
         self._stored = 0
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
@@ -151,11 +184,17 @@ class KVCue:
         """Use this same private value on ordinary inference for this tenant."""
         return self._tenant(tenant).salt
 
-    def register(self, tenant: str, token_ids: Sequence[int], worker: str = "default") -> str:
+    def register(self, tenant: str, token_ids: Sequence[int], worker: str | None = None) -> str:
         """Register a completed prompt, dropping any trailing incomplete block."""
-        _name(worker)
-        if worker not in self._backends:
-            raise ValueError("unknown worker")
+        if worker is None:
+            if not self._residency:
+                worker = "default"
+            elif len(self._backends) == 1:
+                worker = next(iter(self._backends))
+        if worker is not None:
+            _name(worker)
+            if worker not in self._backends:
+                raise ValueError("unknown worker")
         cfg = self.settings
         if not isinstance(token_ids, (list, tuple)) or not (
             cfg.block_size <= len(token_ids) <= cfg.max_prefix_tokens
@@ -226,6 +265,11 @@ class KVCue:
         if cached_tokens is not None and (type(cached_tokens) is not int or cached_tokens < 0):
             raise ValueError("cached_tokens must be a nonnegative estimate or None")
 
+        allowed = event in cfg.allowed_hints
+        entry = self._lookup(tenant, handle) if cfg.mode != "off" and allowed else None
+        if cached_tokens is not None and entry is not None and entry.worker is None:
+            raise ValueError("an explicit cache estimate requires a pinned worker")
+
         state.counts["hints"] += 1
         tokens = None
 
@@ -235,7 +279,7 @@ class KVCue:
                 # Only operator-configured event names may leave the controller.
                 record = {
                     "mode": cfg.mode,
-                    "event": event if event in cfg.allowed_hints else "other",
+                    "event": event if allowed else "other",
                     "tokens": tokens,
                     "decision": reason,
                 }
@@ -247,9 +291,8 @@ class KVCue:
 
         if cfg.mode == "off":
             return decide("off")
-        if event not in cfg.allowed_hints:
+        if not allowed:
             return decide("ignored_event")
-        entry = self._lookup(tenant, handle)
         if entry is None:
             return decide("unknown")
         tokens = len(entry.tokens)
@@ -258,25 +301,25 @@ class KVCue:
         smart = cfg.mode in ("shadow", "smart")
         if smart and tokens < cfg.min_history_tokens:
             return decide("short_history")
-        if cached_tokens is None:
+        budget = min(lead_ms / 1000, entry.expires - now, cfg.timeout_seconds)
+        if cached_tokens is None and not self._residency:
             threshold = cfg.assume_evicted_after_seconds
             if not smart or threshold is None or now < entry.registered_at + threshold:
                 return decide("unknown_residency")
             state.counts["estimated_eviction"] += 1
             cached_tokens = 0
-        missing = tokens - cached_tokens
-        if missing < cfg.min_missing_tokens or (
-            smart and missing < cfg.min_missing_fraction * tokens
-        ):
-            return decide("resident_or_short")
-        estimate = (cfg.setup_ms + cfg.ms_per_token * missing) / 1000
-        budget = min(lead_ms / 1000, entry.expires - now, cfg.timeout_seconds)
-        if budget < estimate * state.slowdown.get(entry.worker, 1.0):
-            return decide("too_late")
+        if cached_tokens is not None:
+            estimate = self._cost(tokens, cached_tokens)
+            if estimate is None:
+                return decide("resident_or_short")
+            if budget < estimate * state.slowdown.get(entry.worker, 1.0):
+                return decide("too_late")
         if handle in self._jobs or entry.retry_at > now:
             return decide("duplicate")
-        if len(self._jobs) >= cfg.max_inflight or any(
-            t == tenant or w == entry.worker for t, w in self._reserved
+        if (
+            len(self._jobs) >= cfg.max_inflight
+            or tenant in self._reserved
+            or (entry.worker is not None and entry.worker in self._reserved.values())
         ):
             return decide("capacity")
         while state.recent and state.recent[0] + 60 <= now:
@@ -285,47 +328,120 @@ class KVCue:
             return decide("rate_limited")
         state.recent.append(now)
         entry.retry_at = now + cfg.cooldown_seconds
-        reservation = (tenant, entry.worker)
-        self._reserved.add(reservation)
-        task = loop.create_task(self._prepare(entry, state, now + budget, estimate))
+        entry.selected = None
+        self._reserved[tenant] = entry.worker
+        task = loop.create_task(self._prepare(entry, state, now + budget, cached_tokens))
         self._jobs[handle] = task
 
         def release(done):
             self._jobs.pop(handle, None)
-            self._reserved.discard(reservation)
-            decide("cancelled" if done.cancelled() else done.result())
+            del self._reserved[tenant]
+            reason = "cancelled" if done.cancelled() else done.result()
+            if reason not in ("completed", "would_warm", "resident_or_short"):
+                entry.selected = None
+            decide(reason)
 
         # A task cancelled before first execution never reaches a finally block.
         task.add_done_callback(release)
         state.counts["queued"] += 1
         return "queued"
 
-    async def _prepare(self, entry, state, deadline, estimate) -> str:
-        backend = self._backends[entry.worker]
+    def _cost(self, tokens: int, cached: int) -> float | None:
+        cfg = self.settings
+        missing = tokens - cached
+        if missing < cfg.min_missing_tokens or (
+            cfg.mode in ("smart", "shadow") and missing < cfg.min_missing_fraction * tokens
+        ):
+            return None
+        return (cfg.setup_ms + cfg.ms_per_token * missing) / 1000
+
+    def _cached(self, entry: _Prefix, worker: str) -> int | None:
+        try:
+            count = self._residency[worker].estimate(
+                entry.tokens, cache_salt=self._tenants[entry.tenant].salt
+            )
+        except Exception:
+            return None
+        if (
+            type(count) is int
+            and 0 <= count <= len(entry.tokens)
+            and not count % self.settings.block_size
+        ):
+            return count
+        return None
+
+    def placement(self, tenant: str, handle: str) -> dict[str, str | int] | None:
+        """Latest automatically selected worker and current estimate, without waiting."""
+        entry = self._lookup(tenant, handle)
+        if entry is None or entry.selected is None:
+            return None
+        cached = self._cached(entry, entry.selected)
+        if cached is None:
+            return None
+        return {"worker": entry.selected, "cached_tokens": cached}
+
+    async def _select(self, entry: _Prefix, state: _Tenant) -> int | str:
+        """Check candidates in descending prefix order, reserving one at a time."""
+        pool = (entry.worker,) if entry.worker is not None else self._backends
+        candidates = []
+        for worker in pool:
+            cached = self._cached(entry, worker)
+            if cached is not None:
+                candidates.append((worker, cached))
+        if not candidates:
+            return "unknown_residency"
+        state.counts["residency_estimates"] += 1
+        reason = "capacity"
+        for worker, _ in sorted(candidates, key=lambda pair: -pair[1]):
+            if entry.worker is None and worker in self._reserved.values():
+                continue
+            self._reserved[entry.tenant] = worker
+            if await self._backends[worker].busy() is not False:
+                reason = "busy"
+                continue
+            # Events can arrive (or expire) while the metrics request is running.
+            cached = self._cached(entry, worker)
+            if cached is None:
+                reason = "unknown_residency"
+                continue
+            entry.selected = worker
+            return cached
+        return reason
+
+    async def _prepare(self, entry, state, deadline, cached) -> str:
         loop = asyncio.get_running_loop()
         cfg = self.settings
         try:
             async with asyncio.timeout_at(deadline):
-                if await backend.busy() is not False:
+                worker = entry.worker
+                if cached is None:
+                    cached = await self._select(entry, state)
+                    if isinstance(cached, str):
+                        return cached
+                    worker = entry.selected
+                elif await self._backends[worker].busy() is not False:
                     return "busy"
                 start = loop.time()
-                factor = state.slowdown.get(entry.worker, 1.0)
                 if start >= deadline:
                     return "timeout"
-                if cfg.mode in ("smart", "shadow") and deadline - start < estimate * factor:
+                estimate = self._cost(len(entry.tokens), cached)
+                if estimate is None:
+                    return "resident_or_short"
+                factor = state.slowdown.get(worker, 1.0)
+                if (cfg.mode in ("smart", "shadow") or entry.selected is not None) and (
+                    deadline - start < estimate * factor
+                ):
                     return "too_late_after_check"
                 if cfg.mode == "shadow":
                     return "would_warm"
                 state.counts["dispatched"] += 1
-                await backend.warm(entry.tokens, cache_salt=state.salt)
+                await self._backends[worker].warm(entry.tokens, cache_salt=state.salt)
                 elapsed = loop.time() - start
                 if cfg.mode == "smart":
                     # Learn only from this worker and tenant. Never lower the
                     # configured floor or let a single slow sample dominate.
                     ratio = min(4.0, elapsed / estimate)
-                    state.slowdown[entry.worker] = max(
-                        1.0, factor + cfg.timing_weight * (ratio - factor)
-                    )
+                    state.slowdown[worker] = max(1.0, factor + cfg.timing_weight * (ratio - factor))
                 state.counts["warm_ms"] += round(1000 * elapsed)
                 state.counts["prepared_tokens"] += len(entry.tokens)
                 return "completed"
@@ -337,8 +453,11 @@ class KVCue:
 
     def cancel(self, tenant: str, handle: str) -> None:
         """Best effort. An engine may already have scheduled the request."""
-        if self._lookup(tenant, handle) is not None and handle in self._jobs:
-            self._jobs[handle].cancel()
+        entry = self._lookup(tenant, handle)
+        if entry is not None:
+            entry.selected = None
+            if handle in self._jobs:
+                self._jobs[handle].cancel()
 
     def forget(self, tenant: str, handle: str) -> None:
         """Drop this application's reference. Engine KV eviction is independent."""
@@ -350,7 +469,7 @@ class KVCue:
         return dict(
             state.counts,
             handles=state.handles,
-            inflight=sum(t == tenant for t, _ in self._reserved),
+            inflight=int(tenant in self._reserved),
         )
 
     def aggregate_metrics(self) -> dict[str, int]:
@@ -363,6 +482,14 @@ class KVCue:
     async def drain(self) -> None:
         """Wait for currently scheduled attempts, for shutdown and diagnostics."""
         await asyncio.gather(*tuple(self._jobs.values()), return_exceptions=True)
+
+    async def start(self) -> None:
+        """Start event listeners on the serving loop, also done by async context entry."""
+        if self._closed:
+            raise RuntimeError("controller closed")
+        if self.settings.mode != "off":
+            for source in self._residency.values():
+                await source.start()
 
     async def healthy(self) -> bool:
         if self._closed:
@@ -387,9 +514,16 @@ class KVCue:
             self._remove(key)
         await self.drain()
         self._tenants.clear()
-        await asyncio.gather(*(b.aclose() for b in self._backends.values()))
+        # A custom backend can also implement its own residency source.
+        resources = {id(r): r for r in (*self._residency.values(), *self._backends.values())}
+        await asyncio.gather(*(resource.aclose() for resource in resources.values()))
 
     async def __aenter__(self) -> "KVCue":
+        try:
+            await self.start()
+        except BaseException:
+            await self.aclose()
+            raise
         return self
 
     async def __aexit__(self, *exc) -> None:

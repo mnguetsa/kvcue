@@ -50,6 +50,12 @@ def render_metrics(mode: str, counters: Mapping[str, int]) -> str:
 
     scalar("hints_total", "counter", "Valid hints received.", count("hints"))
     scalar(
+        "residency_estimates_total",
+        "counter",
+        "Hints with at least one usable automatic cache estimate.",
+        count("residency_estimates"),
+    )
+    scalar(
         "prepared_tokens_total",
         "counter",
         "Tokens in completed warm-ups.",
