@@ -27,16 +27,28 @@ class Page(HTMLParser):
                 self.links.add(value)
 
 
+def check_repository_page(path, targets, errors):
+    content = path.read_text(encoding="utf-8")
+    links = set(re.findall(r'(?:(?:href|src)="|\]\()([^")]+)', content))
+    headings = {
+        title.lower().replace(" ", "-") for title in re.findall(r"^## (.+)$", content, re.M)
+    }
+    for link in links:
+        if link.startswith(BASE):
+            targets.append((str(path), link))
+        elif link.startswith("#"):
+            if link[1:] not in headings:
+                errors.append(f"{path} -> {link}")
+        elif not urlsplit(link).scheme and not (path.parent / urlsplit(link).path).exists():
+            errors.append(f"{path} -> {link}")
+
+
 def main():
     pages = {path: Page(path) for path in SITE.rglob("*.html")}
     errors = []
-    readme = Path("README.md").read_text(encoding="utf-8")
-    links = set(re.findall(r'(?:href="|\]\()([^")]+)', readme))
-    targets = [("README.md", link) for link in links if link.startswith(BASE)]
-    headings = {title.lower().replace(" ", "-") for title in re.findall(r"^## (.+)$", readme, re.M)}
-    for link in links:
-        if link.startswith("#") and link[1:] not in headings:
-            errors.append(f"README.md -> {link}")
+    targets = []
+    for path in ("README.md", ".github/CONTRIBUTING.md", ".github/SECURITY.md"):
+        check_repository_page(Path(path), targets, errors)
     for path, page in pages.items():
         source = path.relative_to(SITE).as_posix()
         for link in page.links:

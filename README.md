@@ -1,4 +1,7 @@
-<h1 align="center">KVCue</h1>
+<h1 align="center">
+  <img src="docs/assets/kvcue.svg" alt="" width="40" height="40" align="middle">
+  KVCue
+</h1>
 
 <p align="center">
   <strong>Selective KV Cache Prefetching for Long-Context LLM Conversations</strong>
@@ -29,11 +32,15 @@ Use KVCue as a Python SDK or a private HTTP service.
 
 ## How it works
 
-The application registers a completed prompt and sends a hint when the
-user returns or starts typing. In smart mode, KVCue checks how much of
-the prefix is missing, how much time is available and whether the worker
-is idle. If the hint qualifies, a one-token request warms the prefix.
-The real message follows the usual route without waiting for KVCue.
+The gateway registers a completed prompt. When the user returns or starts
+typing, it sends a hint with an estimate of how many tokens are still cached.
+By default, smart mode skips hints without an estimate. It checks the missing
+prefix length, time until Send and worker load before requesting one output
+token to warm the prefix. The real message never waits for KVCue.
+
+<p align="center">
+  <a href="https://mnguetsa.github.io/kvcue/architecture/"><img src="docs/assets/architecture.svg" width="480" alt="The gateway sends hints to KVCue for optional vLLM warm-up. Messages follow the normal route to vLLM."></a>
+</p>
 
 KVCue calls **vLLM** directly. [NVIDIA Dynamo and LMCache](https://mnguetsa.github.io/kvcue/architecture/)
 are optional for request routing and KV storage.
@@ -73,15 +80,18 @@ workload-specific validation. [Methods, p95 and limitations](https://mnguetsa.gi
 ## Documentation
 
 - [Installation](https://mnguetsa.github.io/kvcue/installation/) and [Quickstart](https://mnguetsa.github.io/kvcue/quickstart/)
-- [KVCue recipes](https://mnguetsa.github.io/kvcue/recipes/) including [frontend integration](https://mnguetsa.github.io/kvcue/recipes/#frontend-integration)
+- [Multi-turn vLLM example](https://mnguetsa.github.io/kvcue/recipes/#multi-turn-chat-with-vllm) and [frontend integration](https://mnguetsa.github.io/kvcue/recipes/#frontend-integration)
 - [Configuration](https://mnguetsa.github.io/kvcue/configuration/) and [CLI reference](https://mnguetsa.github.io/kvcue/cli/)
 - [Python SDK](https://mnguetsa.github.io/kvcue/sdk/) and [HTTP API](https://mnguetsa.github.io/kvcue/api/)
 - [Benchmarking guide](https://mnguetsa.github.io/kvcue/benchmarking/)
 - [FAQ](https://mnguetsa.github.io/kvcue/faq/) · [简体中文](https://mnguetsa.github.io/kvcue/faq-zh/)
-- [Development](https://mnguetsa.github.io/kvcue/development/)
 
 ## Deployment
 
 Follow the [production deployment guide](https://mnguetsa.github.io/kvcue/deployment/) for Docker,
 Kubernetes and rollout checks. See [logs and metrics](https://mnguetsa.github.io/kvcue/monitoring/)
 for Prometheus and Grafana.
+
+## Community
+
+[Contributing](.github/CONTRIBUTING.md) · [Get help](https://github.com/mnguetsa/kvcue/issues) · [Report a vulnerability](.github/SECURITY.md) · [Apache 2.0 license](LICENSE)

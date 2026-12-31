@@ -4,6 +4,49 @@ Use a typing or resume event to prepare an earlier prompt while the user
 composes a follow-up. Your application still sends the actual message through
 its [normal inference route](architecture.md), even if hint delivery fails.
 
+## Multi-turn chat with vLLM
+
+Run [the chat example](https://github.com/mnguetsa/kvcue/blob/main/examples/chat_vllm.py)
+from a [checkout](installation.md#install-from-a-checkout). It uses the SDK
+directly. Each run sends two real follow-ups to one vLLM worker. Smart
+mode can also send a one-token warm-up.
+
+On an isolated staging worker with vLLM installed, start a model with room
+for the long synthetic conversation.
+
+```sh
+vllm serve Qwen/Qwen3-0.6B --host 127.0.0.1 --max-model-len 12288 \
+  --enable-prefix-caching --enable-prompt-tokens-details --block-size 16
+```
+
+In the KVCue environment, [verify cache reuse and tenant isolation](verification.md)
+first. The example uses the same worker environment variables as the probe.
+It also needs access to the worker’s `/tokenize` endpoint.
+
+```sh
+python examples/chat_vllm.py --mode shadow
+python examples/chat_vllm.py --mode smart --lead-ms 1000
+```
+
+1. **Resume a saved chat.** Each run uses a fresh tenant salt. The imported
+   prompt is cold under that salt, so the gateway can safely report zero
+   cached tokens without flushing the worker. The worker applies its chat
+   template and returns the token IDs.
+2. **Send a follow-up.** The script simulates typing for the lead time and
+   then submits the message to the same worker with the same salt. An idle
+   worker can rebuild the prefix in smart mode. Shadow mode only records
+   the decision.
+3. **Continue the conversation.** The next hint omits the cache estimate.
+   The default policy skips speculation with `unknown_residency`. Ordinary
+   inference may still reuse blocks from the previous request.
+
+Compare the **first** follow-up across runs. `shared_tokens` counts matching
+prefix tokens in complete blocks. `cached_tokens` comes from vLLM’s usage report for the real
+request. Check it alongside `outcome` and `warm_before_send` to see whether
+preparation finished in time and the worker reused the prefix. A completed
+warm-up alone cannot establish a hit. For latency comparisons under load,
+follow the [benchmarking guide](benchmarking.md#test-your-deployment).
+
 ## Frontend integration
 
 The browser sends only a conversation ID and an event to **your application's**
@@ -54,11 +97,17 @@ const unbind = bindChatHints(form, conversationId, csrfToken, true);
 
 ## Connect the gateway
 
-After each completed turn, register the exact prompt token IDs with the
-chosen worker name via `POST /v1/prefixes` or `cue.register()`.
-Associate the handle and salt with the authenticated
-conversation on the server. Use the same model, chat template and tokenizer
-for preparation and inference.
+Register the exact prompt token IDs and worker name. Keep the handle and
+tenant salt with the authenticated conversation on the server. Match the
+model, chat template and tokenizer across preparation and inference.
+
+- **SDK.** Get `cue.cache_salt(tenant)` before the first inference. Register
+  the completed prompt with `cue.register()` after the turn.
+- **HTTP.** `POST /v1/prefixes` returns the tenant salt. To share the
+  first request’s cache, register its tokenized prompt before sending
+  it and include the returned salt on inference. Only enable hints after
+  the turn completes. If registering later, keep your normal isolation on
+  the first request and expect a cold prefix when switching salts.
 
 For each activity event, verify the session and conversation ownership before
 looking up the current handle. Ignore events for conversations with no handle.

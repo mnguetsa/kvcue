@@ -6,6 +6,8 @@ on:
     paths: &documentation
       - "docs/**"
       - "README.md"
+      - ".github/*.md"
+      - "LICENSE"
       - "zensical.toml"
       - "tools/check_docs.py"
       - "Makefile"

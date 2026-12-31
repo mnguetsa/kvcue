@@ -1,7 +1,7 @@
 FROM python:3.12-slim-trixie AS build
 WORKDIR /app
 RUN pip install --no-cache-dir uv==0.14.0
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src/ src/
 RUN uv sync --locked --no-dev --no-editable --extra server --no-cache
 

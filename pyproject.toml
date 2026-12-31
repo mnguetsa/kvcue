@@ -3,6 +3,8 @@ name = "kvcue"
 version = "0.2.0rc2"
 description = "Selective KV Cache Prefetching for Long-Context LLM Conversations"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = ["httpx>=0.28.1,<1"]
 keywords = ["llm", "inference", "kv-cache", "vllm", "prefetch"]
@@ -16,6 +18,7 @@ classifiers = [
 Documentation = "https://mnguetsa.github.io/kvcue/"
 Source = "https://github.com/mnguetsa/kvcue"
 Issues = "https://github.com/mnguetsa/kvcue/issues"
+Security = "https://github.com/mnguetsa/kvcue/security/policy"
 
 [project.optional-dependencies]
 server = ["starlette>=0.49.1,<2", "uvicorn>=0.35,<1"]

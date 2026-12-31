@@ -98,5 +98,6 @@ kill "$KVCUE_PID"
 ```
 
 Before moving to `mode = "smart"`, [verify cache reuse and tenant isolation](verification.md)
-on one staging worker. Then connect the [frontend and gateway](recipes.md).
+on one staging worker. Then [run a multi-turn chat](recipes.md#multi-turn-chat-with-vllm)
+or [connect your frontend](recipes.md#frontend-integration).
 Production requests should always proceed independently of hint delivery.

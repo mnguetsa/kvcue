@@ -20,7 +20,7 @@ and a loopback worker. No GPU or model download is needed.
 | --- | --- |
 | [src/kvcue](https://github.com/mnguetsa/kvcue/tree/main/src/kvcue) | Admission logic, CLI, vLLM adapter, HTTP service, metrics and default settings |
 | [tests](https://github.com/mnguetsa/kvcue/tree/main/tests) | Unit and service tests |
-| [examples](https://github.com/mnguetsa/kvcue/tree/main/examples) | Verification probes and a deployment manifest |
+| [examples](https://github.com/mnguetsa/kvcue/tree/main/examples) | [Multi-turn chat](recipes.md#multi-turn-chat-with-vllm), verification probes and a deployment manifest |
 | [benchmarks](https://github.com/mnguetsa/kvcue/tree/main/benchmarks) | Trace replay, fixtures and published measurements |
 | [docs](https://github.com/mnguetsa/kvcue/tree/main/docs) | Markdown pages and site assets |
 
@@ -52,6 +52,12 @@ to GitHub Pages from `main`.
 
 ## Submit a change
 
-Include what changed, how to reproduce it and which checks you ran.
+Read the [contribution guide](https://github.com/mnguetsa/kvcue/blob/main/.github/CONTRIBUTING.md)
+for the fork and pull request workflow. Include what changed, how to
+reproduce it and which checks you ran.
 Use synthetic examples in issues and pull requests. Keep raw traces, real
 prompts, credentials, worker addresses and generated runs out of Git.
+
+Follow the [security policy](https://github.com/mnguetsa/kvcue/security/policy)
+to report suspected vulnerabilities privately. KVCue uses the
+[Apache License 2.0](https://github.com/mnguetsa/kvcue/blob/main/LICENSE).

@@ -52,7 +52,9 @@ Shadow mode never requests a generation.
 | `POST /v1/cancel` | `{"handle":"…"}` | `204` with no body |
 | `POST /v1/forget` | `{"handle":"…"}` | `204` with no body |
 
-Register the exact token IDs from a completed prompt. Each ID must be an
+Register the exact prompt token IDs. To use KVCue's salt from the first
+inference, [register the prompt before that request](recipes.md#connect-the-gateway)
+and start hinting after the turn completes. Each ID must be an
 integer from 0 to 2,147,483,647 and valid for the target model. KVCue accepts
 one full block through `max_prefix_tokens` (16 to 32,768 tokens by default)
 and discards a trailing incomplete block. Omitting `worker` selects the worker
