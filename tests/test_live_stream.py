@@ -29,7 +29,7 @@ def test_reproducible_counterbalanced_schedule():
     assert len(order) == len(histories) == 100
 
 
-@pytest.mark.parametrize("length", [512, 1024, 2048, 4096])
+@pytest.mark.parametrize("length", [2048, 4096])
 def test_sweep_uses_matching_prefixes_and_keeps_order(length):
     pairs = tool["schedule"](8)
     shorter = tool["schedule"](8, length)
@@ -41,7 +41,7 @@ def test_sweep_uses_matching_prefixes_and_keeps_order(length):
 def test_triplets_balance_both_comparisons_against_one_shared_control():
     arms = ["no_hint", "default", "tuned"]
     block = []
-    for n, (first, short, _) in enumerate(tool["schedule"](100, 512), 1):
+    for n, (first, short, _) in enumerate(tool["schedule"](100, 2048), 1):
         order = tool["conditions"](n, first, short, True)
         assert sorted(order) == sorted(arms)
         assert (order.index("tuned") < order.index("no_hint")) == first
@@ -55,7 +55,7 @@ def test_triplets_balance_both_comparisons_against_one_shared_control():
 
 @pytest.mark.parametrize("warm", [False, True])
 def test_short_control_requires_the_expected_admission_and_worker_accounting(warm):
-    length = 512
+    length = 2048
     row = dict(
         hint=True,
         admission="queued" if warm else "short_history",

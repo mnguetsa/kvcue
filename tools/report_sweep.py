@@ -1,4 +1,4 @@
-"""Print the A100 comparison from two verified sweeps or their published CSV."""
+"""Report tests on 2x NVIDIA A100 GPUs from verified sweeps or their published CSV."""
 
 import argparse
 import csv

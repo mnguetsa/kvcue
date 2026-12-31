@@ -109,11 +109,11 @@ def triplets(n):
                     pair=i,
                     condition=condition,
                     hint=condition != "no_hint",
-                    target=dict(ttft_ms=ms, cached_tokens=512 if condition == "tuned" else 0),
+                    target=dict(ttft_ms=ms, cached_tokens=2048 if condition == "tuned" else 0),
                     companion=dict(ttft_ms=10 + ms, cached_tokens=0),
                 )
             )
-    return {"pass": True, "pairs": n, "history_tokens": 512, "trials": rows}
+    return {"pass": True, "pairs": n, "history_tokens": 2048, "trials": rows}
 
 
 def test_triplets_share_baseline_and_match_paired_analysis(tmp_path, capsys):

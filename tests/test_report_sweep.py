@@ -48,21 +48,20 @@ def make_report(folder, length):
     (folder / f"{length}.json").write_text(json.dumps(data))
 
 
-def test_table_shows_actual_default_control_and_tuned_gain(reporter, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(reporter, "HISTORIES", (512, 4096))
+def test_table_shows_actual_default_control_and_tuned_gain(reporter, tmp_path, capsys):
     a, b = tmp_path / "v35", tmp_path / "v36"
     for path, version in ((a, "0.35.0"), (b, "0.36.0")):
         path.mkdir()
         (path / "worker.json").write_text(json.dumps({"version": version}))
-        make_report(path, 512)
-        make_report(path, 4096)
+        for length in (2048, 4096, 7680):
+            make_report(path, length)
     rows = reporter.collect(a, b)
     table, intervals = reporter.tables(rows)
-    assert len(rows) == 400
-    assert "| 512 | 0.35 | 100.0 ms | 101.0 ms | 70.0 ms | **30.0%** |" in table
+    assert len(rows) == 600
+    assert "| 2,048 | 0.35 | 100.0 ms | 101.0 ms | 70.0 ms | **30.0%** |" in table
     assert "| 4,096 | 0.36 | 100.0 ms | 70.0 ms | — | **30.0%** |" in table
     assert rows[0]["default_cached_tokens"] == 0
-    assert rows[0]["tuned_cached_tokens"] == 512
+    assert rows[0]["tuned_cached_tokens"] == 2048
     assert rows[-1]["tuned_cached_tokens"] == ""
     assert "30.0% to 30.0% | 100 | 100.0 → 70.0" in intervals
     result = tmp_path / "out.csv"
@@ -80,20 +79,20 @@ def test_table_shows_actual_default_control_and_tuned_gain(reporter, tmp_path, m
 
 
 def test_cannot_recompute_from_partial_or_mislabeled_data(reporter, tmp_path):
-    make_report(tmp_path, 512)
-    rows = reporter.load_result(tmp_path, "0.35", 512)
+    make_report(tmp_path, 2048)
+    rows = reporter.load_result(tmp_path, "0.35", 2048)
     with pytest.raises(ValueError, match="100 matched"):
-        reporter.observations(rows[:-1], 512)
-    rows[0]["default_cached_tokens"] = 512
+        reporter.observations(rows[:-1], 2048)
+    rows[0]["default_cached_tokens"] = 2048
     with pytest.raises(ValueError, match="unexpected history reuse"):
-        reporter.observations(rows, 512)
+        reporter.observations(rows, 2048)
 
 
 def test_wrong_length_rejected(reporter, tmp_path):
-    make_report(tmp_path, 512)
-    (tmp_path / "512.json").rename(tmp_path / "1024.json")
+    make_report(tmp_path, 4096)
+    (tmp_path / "4096.json").rename(tmp_path / "7680.json")
     with pytest.raises(ValueError, match="unexpected trial setup"):
-        reporter.load_result(tmp_path, "0.35", 1024)
+        reporter.load_result(tmp_path, "0.35", 7680)
 
 
 def test_published_tables_match_paired_timings(reporter, capsys):

@@ -1,7 +1,7 @@
 """Measure matched streaming trials on one dedicated staging worker.
 
 This fills the GPU cache. Set LIVE_WORKER_PORT and VLLM_API_KEY. Each length
-gets a new smart service. Below 4096 tokens a second service admits 512 tokens.
+gets a new smart service. At 2048 tokens a second service tests tuned admission.
 """
 
 import argparse
@@ -17,9 +17,8 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import httpx
+from live_stream import HISTORIES
 from live_system import HOST, ROOT, configured_service
-
-LENGTHS = (4096, 512, 1024, 2048, 7680)
 
 
 def record_worker(out: Path) -> str:
@@ -61,6 +60,7 @@ def record_worker(out: Path) -> str:
 
 
 def config(port, endpoint, *, tuned=False):
+    # Reproduce the admission settings used for the measured 2,048-token histories.
     limits = "min_history_tokens = 512\nmin_missing_tokens = 512\n" if tuned else ""
     return f"""[settings]
 mode = "smart"
@@ -136,7 +136,7 @@ def main(argv=None):
     parser.add_argument("--staging", action="store_true", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--socket", type=Path, required=True)
-    parser.add_argument("--lengths", nargs="+", type=int, choices=LENGTHS, default=LENGTHS)
+    parser.add_argument("--lengths", nargs="+", type=int, choices=HISTORIES, default=HISTORIES)
     parser.add_argument("--pairs", type=int, default=100)
     args = parser.parse_args(argv)
     if not 4 <= args.pairs <= 100 or args.pairs % 4:

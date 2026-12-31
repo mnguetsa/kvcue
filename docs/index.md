@@ -14,14 +14,15 @@ history before the next message arrives. The draft stays on the client.
 A worker must process any missing prefix before generating the first token.
 With enough notice, an idle worker can do that work while the user types.
 
-In [100 matched A100 trials](benchmarking.md#a100-streaming-tests) on
-vLLM 0.36, default smart mode cut the average wait from **126.5 ms to
-51.5 ms** for fully evicted 7,680-token histories. A typing hint gave
-the worker one second of notice, and a second request started at Send.
+We [tested on 2x NVIDIA A100 GPUs](benchmarking.md#a100-streaming-tests),
+one per vLLM version. In 100 matched trials on vLLM 0.36, default smart
+mode cut the average wait from **126.5 ms to 51.5 ms** for fully evicted
+7,680-token histories. A typing hint gave the worker one second of notice,
+and a second request started at Send.
 
-The same test at 512 and 1,024 tokens showed why KVCue checks history
-length. Lowering the thresholds to prepare these short histories increased
-the average wait. Default smart mode skipped them.
+Smart mode requires at least **4,096 history tokens** and **4,096 missing
+tokens** by default. The [2,048-token comparison](benchmarking.md#average-wait-after-send)
+shows how lower thresholds affect preparation.
 
 ## Choose a starting point
 

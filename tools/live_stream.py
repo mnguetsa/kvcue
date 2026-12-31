@@ -30,12 +30,10 @@ import httpx
 from kvcue import VLLMBackend
 
 MODEL = "Qwen/Qwen3-0.6B"
-HISTORIES = (512, 1024, 2048, 4096, 7680)
-HISTORY = 7680
+HISTORIES = (2048, 4096, 7680)
+HISTORY = HISTORIES[-1]
 COMPANION = 512
 SEED = 42
-ORIGIN = "http://127.0.0.1:" + str(int(os.getenv("LIVE_WORKER_PORT", "8000")))
-SERVICE = "http://127.0.0.1:" + str(int(os.getenv("LIVE_SERVICE_PORT", "8787")))
 
 
 class Failed(Exception):
@@ -312,13 +310,15 @@ async def main():
         "--tuned-port", type=int, help="second loopback KVCue service for short histories"
     )
     args = parser.parse_args()
+    origin = "http://127.0.0.1:" + str(int(os.getenv("LIVE_WORKER_PORT", "8000")))
+    service = "http://127.0.0.1:" + str(int(os.getenv("LIVE_SERVICE_PORT", "8787")))
     pairs = args.pairs
     if not 4 <= pairs <= 100 or pairs % 4:
         parser.error("--pairs must be a multiple of four from 4 to 100")
     if args.tuned_port is not None and (
         not 1 <= args.tuned_port <= 65535
         or args.history_tokens >= 4096
-        or f"http://127.0.0.1:{args.tuned_port}" == SERVICE
+        or f"http://127.0.0.1:{args.tuned_port}" == service
     ):
         parser.error("--tuned-port requires a distinct port and a history below 4096 tokens")
     report = {"pass": False, "trials": []}
@@ -327,17 +327,17 @@ async def main():
         async with (
             AsyncExitStack() as stack,
             httpx.AsyncClient(
-                base_url=SERVICE,
+                base_url=service,
                 trust_env=False,
                 headers=headers,
             ) as cue,
             httpx.AsyncClient(
-                base_url=ORIGIN,
+                base_url=origin,
                 trust_env=False,
                 timeout=60,
                 headers={"Authorization": "Bearer " + os.environ["VLLM_API_KEY"]},
             ) as worker,
-            aclosing(VLLMBackend(ORIGIN, MODEL, api_key=os.environ["VLLM_API_KEY"])) as backend,
+            aclosing(VLLMBackend(origin, MODEL, api_key=os.environ["VLLM_API_KEY"])) as backend,
         ):
             tuned = None
             if args.tuned_port is not None:

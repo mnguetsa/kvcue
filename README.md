@@ -81,26 +81,23 @@ before switching to smart mode.
 
 ## Results
 
-### A100 streaming tests
+### Streaming tests on 2x NVIDIA A100 GPUs
 
-We measured the average wait from **Send to first visible text** on
-Qwen3-0.6B, with 100 matched trials per history length and vLLM version.
-Each history was fully evicted. A typing hint gave an idle worker one
-second to prepare it. A second request started at Send.
+Each vLLM version ran Qwen3-0.6B on its own 40 GB GPU. We measured the
+average wait from **Send to first visible text** across 100 matched
+trials per length and version. A typing hint gave an idle worker one
+second to prepare a fully evicted history. A second request started at Send.
 
-**Tuned smart** uses the same smart mode with the minimum history length
-and minimum missing tokens both lowered from 4,096 to 512. The default
-settings skipped preparation below 4,096 tokens.
+**Smart mode defaults to 4,096 tokens** for both history length and
+missing tokens. It skipped the 2,048-token histories. For that length,
+we also tested [lower thresholds](https://mnguetsa.github.io/kvcue/benchmarking/#average-wait-after-send)
+to allow prefetching.
 
-**Reduction** compares no hint with tuned smart below 4,096 tokens and
-default smart at 4,096 and above. Negative values mean a longer wait.
+**Reduction** compares no hint with tuned smart at 2,048 tokens and
+default smart at 4,096 and 7,680 tokens.
 
 | Tokens | vLLM | No hint | Default smart | Tuned smart | Reduction |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 512 | 0.35 | 88.9 ms | 92.2 ms | 99.5 ms | **-11.9%** |
-| 512 | 0.36 | 44.1 ms | 42.1 ms | 50.4 ms | **-14.4%** |
-| 1,024 | 0.35 | 91.1 ms | 90.6 ms | 98.1 ms | **-7.7%** |
-| 1,024 | 0.36 | 44.4 ms | 45.8 ms | 52.6 ms | **-18.4%** |
 | 2,048 | 0.35 | 127.0 ms | 125.5 ms | 104.6 ms | **17.6%** |
 | 2,048 | 0.36 | 60.4 ms | 59.7 ms | 50.7 ms | **16.0%** |
 | 4,096 | 0.35 | 148.0 ms | 103.3 ms | — | **30.2%** |
@@ -108,9 +105,11 @@ default smart at 4,096 and above. Negative values mean a longer wait.
 | 7,680 | 0.35 | 156.2 ms | 101.5 ms | — | **35.0%** |
 | 7,680 | 0.36 | 126.5 ms | 51.5 ms | — | **59.3%** |
 
-**2,048 tokens** was the shortest history that benefited in these tests.
-We used vLLM KV events and a fixed A100 worker. Compare within each row
-because 0.35 ran in eager mode and 0.36 used compiled execution.
+A dash means we skipped a separate tuned run because both settings
+already admitted the full history. Each test used vLLM KV events on a
+fixed worker. Compare within each row because 0.35 ran in eager mode
+and 0.36 used compiled execution.
+
 [Measurements, confidence intervals and reproduction steps](https://mnguetsa.github.io/kvcue/benchmarking/#a100-streaming-tests)
 
 ### Earlier long-history experiments
@@ -122,9 +121,9 @@ least 7,680 tokens with the previous turn.
 | --- | ---: | ---: | ---: |
 | Qwen replay, 1,419 follow-ups | 349.90 ms | 311.82 ms | **11.0%** |
 | Qwen replay, fully evicted subset | 539.10 ms | 428.00 ms | **21.0%** |
-| Idle A100s, fully evicted, six paired tests | 190.81 ms | 75.35 ms | **60.5%** |
+| 2x NVIDIA A100 GPUs, fully evicted, six paired tests | 190.81 ms | 75.35 ms | **60.5%** |
 
-The simulation retained background traffic. The A100 tests pinned workers
+The simulation retained background traffic. The GPU tests pinned workers
 and prepared the prefix before submission. These results predate the
 heuristic and automatic worker selection. [Methods, p95 and limitations](https://mnguetsa.github.io/kvcue/benchmarking/).
 

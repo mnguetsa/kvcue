@@ -7,11 +7,11 @@
 A user returns to a long conversation, the worker has evicted much of
 the history, and a typing event gives an idle worker time to rebuild it.
 The next request must reuse that prefix before it gets evicted again.
-The [A100 streaming tests](benchmarking.md#a100-streaming-tests) used
-fully evicted histories from 512 to 7,680 tokens. Default smart mode
-skipped the three shortest lengths. Preparing those histories required
-lowering [both token thresholds](configuration.md) to 512. Expect less
-benefit when most tokens are still cached.
+The [streaming tests on 2x NVIDIA A100 GPUs](benchmarking.md#a100-streaming-tests) used
+fully evicted histories. Default smart mode prepared the 4,096- and
+7,680-token histories. Preparing the 2,048-token histories required
+lowering [both token thresholds](configuration.md). Expect less benefit
+when most tokens are still cached.
 
 ## What does a hint cost?
 

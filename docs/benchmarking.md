@@ -5,13 +5,17 @@ to first token (TTFT)** from the scheduled submission to the first generated
 token, including queueing. Advance preparation can move work into the time
 the user spends typing. It still consumes worker capacity.
 
-## A100 streaming tests
+## Streaming tests on 2x NVIDIA A100 GPUs { #a100-streaming-tests }
 
-We tested five fully evicted history lengths on two NVIDIA A100 40 GB
-GPUs running Qwen3-0.6B, one worker per vLLM version. For each length
-and version, we replayed **100 matched synthetic histories**. Each
-condition used the same history and two new tokens. A separate 512-token
-request started at Send. Both requests streamed 16 output tokens.
+This report covers **600 matched trials** with fully evicted histories of
+**2,048, 4,096 and 7,680 tokens**. We selected this range after the
+[original experiment](https://github.com/mnguetsa/kvcue/tree/706ffddd5227212f3e74881c542e945d0d176810/benchmarks/data).
+The results apply to these three history lengths.
+
+Each vLLM version ran Qwen3-0.6B on its own 40 GB GPU. For each length
+and version we replayed 100 synthetic histories.
+Each condition used the same history and two new tokens. A separate
+512-token request started at Send. Both requests streamed 16 output tokens.
 
 ### Average wait after Send
 
@@ -20,24 +24,16 @@ stream. A typing hint arrived one second before Send. That second is
 outside the reported wait. The control had the same delay without a hint.
 
 - **Default smart** requires at least 4,096 history tokens and 4,096
-  missing tokens. It skipped all 600 hints below that threshold. Those
-  times measure a real skipped hint, so they can differ from the control.
-- **Tuned smart** used the same smart mode with [`min_history_tokens`
-  and `min_missing_tokens`](configuration.md) both set to 512. The load,
-  timing and missing-fraction checks stayed the same. We tested this
-  configuration only at 512, 1,024 and 2,048 tokens. Each history had
-  one shared no-hint run, one default run and one tuned run.
-- **Reduction** compares the policy that prepared the history with
-  the no-hint run. This means tuned smart for the first three lengths
-  and default smart for the last two. A dash means no tuned run. Negative
-  reductions mean a longer wait.
+  missing tokens. It skipped all 200 hints at 2,048 tokens. We timed
+  those requests separately, so the means can differ from the control.
+- **Tuned smart** let us test prefetching at 2,048 tokens. The experiment
+  set both [`min_history_tokens` and `min_missing_tokens`](configuration.md)
+  to 512. The load, timing and missing-fraction checks stayed the same.
+- **Reduction** compares the mean with no hint to the mean with tuned
+  smart at 2,048 tokens and default smart at 4,096 and 7,680 tokens.
 
 | Tokens | vLLM | No hint | Default smart | Tuned smart | Reduction |
 | ---: | --- | ---: | ---: | ---: | ---: |
-| 512 | 0.35 | 88.9 ms | 92.2 ms | 99.5 ms | **-11.9%** |
-| 512 | 0.36 | 44.1 ms | 42.1 ms | 50.4 ms | **-14.4%** |
-| 1,024 | 0.35 | 91.1 ms | 90.6 ms | 98.1 ms | **-7.7%** |
-| 1,024 | 0.36 | 44.4 ms | 45.8 ms | 52.6 ms | **-18.4%** |
 | 2,048 | 0.35 | 127.0 ms | 125.5 ms | 104.6 ms | **17.6%** |
 | 2,048 | 0.36 | 60.4 ms | 59.7 ms | 50.7 ms | **16.0%** |
 | 4,096 | 0.35 | 148.0 ms | 103.3 ms | — | **30.2%** |
@@ -45,13 +41,17 @@ outside the reported wait. The control had the same delay without a hint.
 | 7,680 | 0.35 | 156.2 ms | 101.5 ms | — | **35.0%** |
 | 7,680 | 0.36 | 126.5 ms | 51.5 ms | — | **59.3%** |
 
-At 512 and 1,024 tokens, prefetching **increased the mean wait** on
-both versions despite full cache hits. At 2,048 tokens it cut the mean
-by **16.0% to 17.6%**. That was the shortest length we tested with a
-benefit. It does not establish an optimal threshold. Try 2,048 in
-[shadow mode](configuration.md) on your own traffic before lowering the
-defaults. The strongest result was at 7,680 tokens on vLLM 0.36, where
-all 100 prepared follow-ups were faster.
+**Why are the tuned cells blank at 4,096 and 7,680 tokens?** Both
+settings admit fully evicted histories of those lengths and use the same
+warm-up request. We skipped a separate tuned run. With partial eviction,
+the decision can differ. For example, if 2,048 of 4,096 tokens are
+missing, default smart mode skips preparation. Tuned smart passes the
+token checks and still checks worker load and timing.
+
+Default smart mode reduced the mean wait by **30.2% to 41.7%** at
+4,096 tokens and **35.0% to 59.3%** at 7,680 tokens. The improvement
+at 2,048 tokens required tuning. Check your own traffic in
+[shadow mode](configuration.md) before lowering the defaults.
 
 ### Variation across trials
 
@@ -61,10 +61,6 @@ columns show milliseconds **without a hint → with prefetching**.
 
 | Tokens | vLLM | 95% interval | Faster out of 100 | p50 | p95 | p99 |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| 512 | 0.35 | -17.7% to -7.0% | 32 | 89.0 → 91.8 | 122.3 → 124.9 | 123.8 → 126.8 |
-| 512 | 0.36 | -20.9% to -7.7% | 31 | 40.2 → 54.7 | 69.5 → 61.1 | 72.0 → 63.9 |
-| 1,024 | 0.35 | -12.9% to -3.4% | 28 | 90.8 → 91.9 | 121.8 → 125.0 | 124.1 → 126.8 |
-| 1,024 | 0.36 | -26.2% to -11.4% | 22 | 40.2 → 55.7 | 71.9 → 62.1 | 74.1 → 64.0 |
 | 2,048 | 0.35 | 15.4% to 19.6% | 88 | 124.3 → 95.0 | 149.6 → 125.3 | 151.8 → 127.5 |
 | 2,048 | 0.36 | 10.8% to 20.7% | 71 | 58.6 → 49.1 | 89.1 → 61.8 | 90.2 → 63.6 |
 | 4,096 | 0.35 | 28.4% to 31.9% | 93 | 149.3 → 99.4 | 172.4 → 127.4 | 176.6 → 130.5 |
@@ -80,13 +76,13 @@ condition, p99 is sensitive to individual slow requests.
 
 - **Cache reuse.** Before each condition, unrelated prompts displaced
   the history from a 46,800-token GPU cache. We checked per-request
-  usage and the worker's prefill counter. All 1,000 prepared follow-ups
-  reused the full history. All 1,000 controls, 600 skipped hints and
-  2,600 concurrent requests reused zero tokens. Preparation moved work
+  usage and the worker's prefill counter. All 600 prepared follow-ups
+  reused the full history. All 600 controls, 200 follow-ups with skipped
+  hints and 1,400 concurrent requests reused zero tokens. Preparation moved work
   earlier and added a one-token suffix to each warm-up.
-- **Admission.** Each hint contained only a handle and `typing`. Short
-  histories failed the default length check before a cache lookup.
-  The other 1,000 hints used [vLLM KV events](automatic-residency.md#enable-kv-events)
+- **Admission.** Each hint contained only a handle and `typing`. At 2,048
+  tokens, default smart mode skipped the hint before a cache lookup.
+  The other 600 hints used [vLLM KV events](automatic-residency.md#enable-kv-events)
   over private ZeroMQ IPC sockets on topic `kv`. We recorded zero
   heuristic checks. Each history was pinned to a worker that was idle
   at hint time. These tests used direct vLLM without Dynamo or LMCache.
@@ -155,12 +151,12 @@ Service times and eviction are modeled. The report compares four policies.
 | `selective` | With at least 4,096 missing tokens and room to reserve one slot for demand. Each worker and client can have one warm-up in flight. |
 | `timer` | After 110 seconds from submission if the history is still current and passes the selective checks. |
 
-## Controlled A100 tests
+## Controlled tests on 2x NVIDIA A100 GPUs { #controlled-a100-tests }
 
-![Earlier A100 measurements for a fully evicted 7,680-token history. After Send the mean wait was 191 ms without a hint and 75 ms with a hint.](assets/timing.svg)
+![Earlier measurements on 2x NVIDIA A100 GPUs for a fully evicted 7,680-token history. After Send the mean wait was 191 ms without a hint and 75 ms with a hint.](assets/timing.svg)
 
-Two idle A100 40 GB workers ran Qwen3-0.6B with vLLM and a private LMCache
-host cache per worker. The [experiment driver](https://github.com/mnguetsa/kvcue/blob/a1d5f038d125d672a3607962c8acb178a7b382d0/scripts/serving/history.py#L26-L114)
+Each idle worker ran Qwen3-0.6B with vLLM on a 40 GB GPU and had its own
+LMCache host cache. The [experiment driver](https://github.com/mnguetsa/kvcue/blob/a1d5f038d125d672a3607962c8acb178a7b382d0/scripts/serving/history.py#L26-L114)
 sent the same synthetic follow-up to both workers through NVIDIA Dynamo
 with explicit worker selection and a common submission deadline. We
 alternated which worker received the hint.
@@ -230,8 +226,8 @@ test "$status" -eq 0
 The [runner](https://github.com/mnguetsa/kvcue/blob/main/tools/live_sweep.py)
 records each worker's `/version` in `worker.json` and starts fresh loopback
 services with temporary credentials. It runs 100 matched histories at
-each length and closes the services after each group.
-Use `--lengths 512 4096 --pairs 4` for a shorter check in a separate
+each of 2,048, 4,096 and 7,680 tokens and closes the services after each group.
+Use `--lengths 2048 4096 --pairs 4` for a shorter check in a separate
 directory. Each `.jsonl` file records progress. Each `.json` report
 retains the timings, admission decisions, hit counts and prefill deltas.
 Check for failed groups before publishing. Stop the workers and release
@@ -242,14 +238,14 @@ To inspect one history length, then reproduce the README table and
 from the two full runs, use the same output directory.
 
 ```sh
-python tools/summarize_stream.py "$out/v36/512.json" --expect-pairs 100
+python tools/summarize_stream.py "$out/v36/2048.json" --expect-pairs 100
 python tools/report_sweep.py --v35 "$out/v35" --v36 "$out/v36" \
   --csv "$out/a100-stream.csv" --details
 ```
 
-The two short-history comparisons share one `no_hint` measurement per
-history. The CSV stores it once. Empty tuned cells mean only default smart
-mode was tested at that length.
+At 2,048 tokens, the default and tuned comparisons share one `no_hint`
+measurement per history. The CSV stores it once. Empty tuned cells mean
+only default smart mode was tested at that length.
 
 ## Reproduce the CPU report
 

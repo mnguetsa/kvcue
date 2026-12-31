@@ -53,9 +53,8 @@ print(json.dumps({"pass": True, "args": sys.argv[1:]}))
 """
     )
     args = ["--staging", "--out", str(tmp_path), "--socket", str(tmp_path / "a.sock")]
-    args += ["--lengths", "512", "4096"]
     assert sweep.main(args) == 0
-    assert closed == ["9001", "9000", "9002"]
+    assert closed == ["9001", "9000", "9002", "9003"]
     assert configs[0][0] == configs[1][0] != configs[2][0]
     for i, (_, config) in enumerate(configs):
         worker = config["workers"]["default"]
@@ -64,14 +63,23 @@ print(json.dumps({"pass": True, "args": sys.argv[1:]}))
         assert config["residency"]["max_blocks_per_worker"] == 131072
         for key in ("min_history_tokens", "min_missing_tokens"):
             assert config["settings"].get(key) == (512 if i == 1 else None)
-    for length, port in ((512, "9000"), (4096, "9002")):
+    for length, port in ((2048, "9000"), (4096, "9002"), (7680, "9003")):
         report = json.loads((tmp_path / f"{length}.json").read_text())
-        extra = ["--tuned-port", "9001"] if length == 512 else []
+        extra = ["--tuned-port", "9001"] if length == 2048 else []
         assert report["args"] == ["--history-tokens", str(length), "--pairs", "100", *extra]
         assert json.loads((tmp_path / f"{length}.jsonl").read_text()) == {"port": port}
     with pytest.raises(SystemExit):
         sweep.main(args)
-    assert len(configs) == 3
+    assert len(configs) == 4
+
+
+@pytest.mark.parametrize("length", ["512", "1024"])
+def test_sweep_rejects_histories_outside_report(sweep, tmp_path, length, capsys):
+    args = ["--staging", "--out", str(tmp_path), "--socket", str(tmp_path / "a.sock")]
+    with pytest.raises(SystemExit, match="2"):
+        sweep.main([*args, "--lengths", length])
+    assert "invalid choice" in capsys.readouterr().err
+    assert not (tmp_path / "worker.json").exists()
 
 
 def test_existing_worker_evidence_is_never_replaced(sweep, tmp_path, monkeypatch):
