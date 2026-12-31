@@ -146,7 +146,9 @@ nonzero status if any probe fails. Each report covers a separate path.
 
 Inspect the final counters and vLLM's measured cache hits. A successful
 admission alone proves neither reuse nor a latency benefit. The streaming
-test asserts token reuse. Measure latency on [representative traffic](benchmarking.md)
+probe uses four pairs as a smoke test. To repeat the larger benchmark, see
+[Run 100 paired trials](benchmarking.md#run-100-paired-trials).
+Measure latency on [representative traffic](benchmarking.md)
 before expanding a deployment. Test the actual [container or Kubernetes
 deployment](deployment.md) separately.
 
