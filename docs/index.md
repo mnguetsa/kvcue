@@ -30,6 +30,7 @@ move earlier.
 | Embed KVCue in a Python gateway | [Python SDK](sdk.md) |
 | Call KVCue from another service | [HTTP API](api.md) |
 | Tune when a hint should be accepted | [Configuration](configuration.md) and [CLI](cli.md) |
+| Connect multiple vLLM workers | [Multi-worker deployment](multi-worker.md) |
 | Prepare for a production rollout | [Verify a worker](verification.md), [deploy](deployment.md) and [monitor](monitoring.md) |
 | Evaluate the evidence | [Benchmarking guide](benchmarking.md) |
 

@@ -5,6 +5,9 @@ normal inference route independent so users can still send messages during
 a KVCue restart or outage. Start with a **shadow deployment** and validate
 the release candidate on your own workers before enabling live preparation.
 
+For two or more vLLM workers, see [multi-worker deployment](multi-worker.md)
+to configure direct endpoints and coordinate worker selection with your router.
+
 ## Prepare the gateway and workers
 
 1. Follow the [quickstart](quickstart.md) to create `kvcue.toml` with `kvcue init`.

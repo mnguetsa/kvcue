@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-from kvcue.core import Backend, KVCue
+from kvcue.core import Backend, KVCue, Settings
 from kvcue.server import create_app
 
 _TOKEN = "private-application-token-alpha-012345"
@@ -111,6 +111,40 @@ def test_registration_contract(cue, call):
         assert result.headers["cache-control"] == "no-store"
         cue.register.assert_called_with("alpha", ids, worker=options.get("worker", "default"))
         cue.cache_salt.assert_called_with("alpha")
+
+
+def test_hint_stays_on_the_registered_worker():
+    async def run():
+        a, b = Mock(spec=Backend), Mock(spec=Backend)
+        a.busy.return_value = True
+        b.busy.return_value = False
+        cue = KVCue({"worker_a": a, "worker_b": b}, settings=Settings(mode="smart"))
+        app = create_app(cue, _KEYS)
+        async with app.router.lifespan_context(app), client(app) as session:
+            history = {"token_ids": [42] * 7680}
+            missing = await session.post("/v1/prefixes", headers=_AUTH, json=history)
+            assert missing.status_code == 400  # No worker named "default".
+
+            async def submit(worker):
+                response = await session.post(
+                    "/v1/prefixes", headers=_AUTH, json={**history, "worker": worker}
+                )
+                prefix = response.raise_for_status().json()
+                hint = {"handle": prefix["handle"], "cached_tokens": 0}
+                result = await session.post("/v1/hints", headers=_AUTH, json=hint)
+                assert result.json() == {"decision": "queued"}
+                await cue.drain()
+                return prefix["cache_salt"]
+
+            await submit("worker_a")
+            assert cue.metrics("alpha")["busy"] == 1
+            a.warm.assert_not_awaited()
+            b.busy.assert_not_awaited()
+            b.warm.assert_not_awaited()
+            salt = await submit("worker_b")
+            b.warm.assert_awaited_once_with(tuple(history["token_ids"]), cache_salt=salt)
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize(

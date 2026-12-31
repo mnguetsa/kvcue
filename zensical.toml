@@ -25,6 +25,7 @@ nav = [
   ] },
   { "Operations" = [
     { "Production deployment" = "deployment.md" },
+    { "Multi-worker deployment" = "multi-worker.md" },
     { "Logs and metrics" = "monitoring.md" },
     { "Benchmarking" = "benchmarking.md" },
   ] },

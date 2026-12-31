@@ -9,7 +9,11 @@ Deploy KVCue alongside the application gateway, either as a Python library
 or a private HTTP service. The gateway owns authentication, tokenization,
 session state and worker placement. **KVCue never proxies normal inference.**
 
-![The chat client talks to the application gateway. Hints go through KVCue to a selected vLLM worker. Submitted messages go through the normal router to vLLM.](assets/architecture.svg)
+![KVCue can warm worker A for this chat. The router sends the follow-up to A and other conversations to worker B.](assets/architecture.svg)
+
+In this example, the gateway selects worker A. The [multi-worker deployment
+guide](multi-worker.md) shows how to configure both workers and keep the
+follow-up on the prepared worker.
 
 ## A conversation turn
 

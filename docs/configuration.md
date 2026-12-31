@@ -46,6 +46,9 @@ Tenant, worker and hint names accept 1–64 ASCII letters, digits,
 underscores or hyphens. Use uppercase environment variable names such
 as `VLLM_API_KEY`. Keep secret values outside the file.
 
+See the [two-worker configuration](multi-worker.md#configure-the-http-service)
+for a complete example with named vLLM endpoints.
+
 ### Observability
 
 | Key in `[observability]` | Default if omitted | Behavior |

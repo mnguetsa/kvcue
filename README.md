@@ -39,11 +39,11 @@ prefix length, time until Send and worker load before requesting one output
 token to warm the prefix. The real message never waits for KVCue.
 
 <p align="center">
-  <a href="https://mnguetsa.github.io/kvcue/architecture/"><img src="docs/assets/architecture.svg" width="480" alt="The gateway sends hints to KVCue for optional vLLM warm-up. Messages follow the normal route to vLLM."></a>
+  <a href="https://mnguetsa.github.io/kvcue/architecture/"><img src="docs/assets/architecture.svg" width="540" alt="KVCue warms worker A for this chat. The router sends the follow-up to A and other chats to worker B."></a>
 </p>
 
-KVCue calls **vLLM** directly. [NVIDIA Dynamo and LMCache](https://mnguetsa.github.io/kvcue/architecture/)
-are optional for request routing and KV storage.
+One KVCue controller can prepare prefixes on [multiple vLLM workers](https://mnguetsa.github.io/kvcue/multi-worker/), one target per hint.
+[NVIDIA Dynamo and LMCache](https://mnguetsa.github.io/kvcue/architecture/) are optional for routing and KV storage.
 
 ## Quickstart
 
