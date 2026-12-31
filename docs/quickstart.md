@@ -5,6 +5,11 @@ Try the offline demo, then choose **one** way to connect a vLLM worker.
 Both start in shadow mode, so KVCue records its decisions without
 requesting a warm-up.
 
+!!! important "Recommended setup"
+    **The event socket helps KVCue avoid spending GPU time on chat history that’s already cached.**
+    We recommend [Option B, KV events](#option-b-kv-events) when KVCue and vLLM
+    can share a private socket on the same host.
+
 | Setup | What KVCue learns | Choose this when |
 | --- | --- | --- |
 | A. HTTP metrics | Whether the worker has likely evicted a conversation | You want the simplest setup. No socket is needed. |
@@ -66,8 +71,8 @@ when it stores or removes cache blocks. KVCue listens on a private
 local socket. The `server` extra includes the listener dependencies.
 You need no separate message server. Your app still sends hints over HTTP.
 
-These updates help KVCue skip work when the chat is already cached and
-recommend the idle worker that can reuse the most of the conversation.
+With multiple workers, these updates also help KVCue recommend the idle
+worker that can reuse the most of the conversation.
 
 In **Terminal 1**, create a private directory and print the two lines
 that KVCue needs. The socket carries token IDs and tenant cache salts.

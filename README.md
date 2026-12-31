@@ -76,10 +76,11 @@ kvcue init
 The smart demo reuses **7,680 synthetic tokens**. Shadow mode records
 `would_warm` and prepares none. `kvcue init` creates `kvcue.toml` in shadow
 mode. [Connect vLLM](https://mnguetsa.github.io/kvcue/quickstart/#2-connect-one-worker)
-using HTTP metrics alone, or [enable KV events](https://mnguetsa.github.io/kvcue/quickstart/#option-b-kv-events)
-as in the GPU tests.
-The event socket helps KVCue avoid spending GPU time on chat history
-that’s already cached.
+using HTTP metrics alone or with KV events, as in the GPU tests.
+
+> [!IMPORTANT]
+> **The event socket helps KVCue avoid spending GPU time on chat history that’s already cached.**
+> We recommend [enabling KV events](https://mnguetsa.github.io/kvcue/quickstart/#option-b-kv-events) when KVCue and vLLM can share a private socket on the same host.
 
 ## Results
 
