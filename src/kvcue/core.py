@@ -101,6 +101,7 @@ class _Prefix:
     tenant: str
     worker: str
     tokens: tuple[int, ...]
+    registered_at: float
     expires: float
     timer: asyncio.TimerHandle
     retry_at: float = 0
@@ -169,9 +170,12 @@ class KVCue:
             state.counts["registration_limit"] += 1
             raise OverflowError("history capacity reached")
         key = secrets.token_urlsafe(24)
-        expires = loop.time() + cfg.ttl_seconds
+        registered_at = loop.time()
+        expires = registered_at + cfg.ttl_seconds
         timer = loop.call_at(expires, self._remove, key)
-        self._entries[key] = _Prefix(tenant, worker, tuple(token_ids[:size]), expires, timer)
+        self._entries[key] = _Prefix(
+            tenant, worker, tuple(token_ids[:size]), registered_at, expires, timer
+        )
         self._stored += size
         state.stored += size
         state.handles += 1
@@ -234,9 +238,8 @@ class KVCue:
         if smart and len(entry.tokens) < cfg.min_history_tokens:
             return decide("short_history")
         if cached_tokens is None:
-            age = now - (entry.expires - cfg.ttl_seconds)
             threshold = cfg.assume_evicted_after_seconds
-            if not smart or threshold is None or age < threshold:
+            if not smart or threshold is None or now < entry.registered_at + threshold:
                 return decide("unknown_residency")
             state.counts["estimated_eviction"] += 1
             cached_tokens = 0
@@ -255,7 +258,7 @@ class KVCue:
             t == tenant or w == entry.worker for t, w in self._reserved
         ):
             return decide("capacity")
-        while state.recent and state.recent[0] <= now - 60:
+        while state.recent and state.recent[0] + 60 <= now:
             state.recent.popleft()
         if len(state.recent) >= cfg.per_tenant_per_minute:
             return decide("rate_limited")

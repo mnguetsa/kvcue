@@ -99,7 +99,8 @@ def test_expiry_and_rate_window_use_monotonic_time(monkeypatch):
     async def run():
         cfg = Settings(max_tenants=1, ttl_seconds=90, per_tenant_per_minute=1)
         loop = asyncio.get_running_loop()
-        now = loop.time()
+        # A fractional origin exposes rounding when subtracting the rate window.
+        now = 68.003
         with monkeypatch.context() as clock:
             clock.setattr(loop, "time", lambda: now)
             async with KVCue({"default": backend()}, settings=cfg) as cue:

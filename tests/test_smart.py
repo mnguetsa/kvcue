@@ -33,7 +33,8 @@ def test_smart_thresholds_and_event_filter():
 def test_opt_in_age_estimate_and_tenant_budget(monkeypatch):
     async def run():
         clock = asyncio.get_running_loop()
-        now = clock.time()
+        # Reconstructing registration time from expiry loses precision here.
+        now = 68.003
         monkeypatch.setattr(clock, "time", lambda: now)
         cfg = Settings(
             mode="smart",
