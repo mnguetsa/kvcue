@@ -11,6 +11,8 @@ dist/
 /runs/
 /.tools/
 /build/
+/site/
+/.cache/
 /.coverage
 /.mypy_cache/
 *.pem

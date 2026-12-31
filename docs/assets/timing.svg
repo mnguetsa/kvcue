@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 224" role="img" aria-labelledby="title desc">
+  <title id="title">Mean wait for the first token after Send</title>
+  <desc id="desc">In six paired tests on A100 GPUs, mean time to first token fell from 190.81 to 75.35 milliseconds with preparation. The 7,680-token history was fully evicted.</desc>
+  <rect width="640" height="224" fill="#0b2933" rx="14"/>
+  <g font-family="system-ui, sans-serif">
+    <text x="26" y="39" fill="#f3fffd" font-size="21" font-weight="650">Mean wait after Send</text>
+    <text x="614" y="39" fill="#9be6d6" font-size="17" text-anchor="end">6 paired tests on A100s</text>
+    <path d="M170 58V176m88-118V176m88-118V176m88-118V176m88-118V176" stroke="#33515a"/>
+    <g font-size="17" fill="#c6d9df" text-anchor="middle">
+      <text x="170" y="201">0</text>
+      <text x="258" y="201">50</text>
+      <text x="346" y="201">100</text>
+      <text x="434" y="201">150</text>
+      <text x="522" y="201">200 ms</text>
+    </g>
+    <g font-size="19" fill="#e8f4f4">
+      <text x="26" y="96">Without hint</text>
+      <text x="26" y="152">With hint</text>
+    </g>
+    <rect x="170" y="70" width="335.83" height="38" rx="4" fill="#a9becb"/>
+    <rect x="170" y="126" width="132.62" height="38" rx="4" fill="#45ddba"/>
+    <g font-size="19" font-weight="700" fill="#ffffff">
+      <text x="518" y="96">190.81 ms</text>
+      <text x="315" y="152" fill="#6ef3ce">75.35 ms</text>
+    </g>
+  </g>
+</svg>

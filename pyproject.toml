@@ -13,6 +13,7 @@ classifiers = [
 ]
 
 [project.urls]
+Documentation = "https://mnguetsa.github.io/kvcue/"
 Source = "https://github.com/mnguetsa/kvcue"
 Issues = "https://github.com/mnguetsa/kvcue/issues"
 
@@ -27,7 +28,7 @@ requires = ["uv_build>=0.10,<0.15"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-source-exclude = ["benchmarks", "runs", ".tools", "dist", ".venv", "uv.lock"]
+source-exclude = ["benchmarks", "runs", ".tools", "dist", ".venv", "uv.lock", "docs", "site", "zensical.toml"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.9"]

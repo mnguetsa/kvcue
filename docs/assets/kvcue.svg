@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40">
+  <title>KVCue</title>
+  <rect x="1" y="1" width="38" height="38" rx="10" fill="#073b42"/>
+  <path d="m6 25 14 7 14-7-14-7Z" fill="#0aa795"/>
+  <path d="m6 19 14 7 14-7-14-7Z" fill="#52debf" stroke="#073b42" stroke-width="1.5"/>
+  <path d="m6 13 14 7 14-7-14-7Z" fill="#e1fff6" stroke="#073b42" stroke-width="1.5"/>
+</svg>

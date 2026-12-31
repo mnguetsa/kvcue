@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 630 342" role="img" aria-labelledby="title desc">
+  <title id="title">Inference and hint paths</title>
+  <desc id="desc">A chat client sends events and messages to the gateway. The gateway forwards a hint to KVCue for optional preparation, and the message to the normal router. Both can reach the same vLLM worker.</desc>
+  <rect width="630" height="342" fill="#0b2933" rx="14"/>
+  <g fill="none" stroke="#c6d9df" stroke-width="2.5">
+    <path d="M242 48H363m-9-8 9 8-9 8M460 77v80m-8-9 8 9 8-9M460 216v33h-75v22m-8-9 8 9 8-9"/>
+    <path d="M401 77v23H169v57m0 59v33h76v22" stroke="#5fe3c4" stroke-dasharray="6 5"/>
+    <path d="m161 148 8 9 8-9M237 262l8 9 8-9" stroke="#5fe3c4"/>
+  </g>
+  <g fill="#193e4b" stroke="#668693" stroke-width="1.5">
+    <rect x="80" y="21" width="162" height="55" rx="9"/>
+    <rect x="367" y="21" width="186" height="55" rx="9"/>
+    <rect x="367" y="161" width="186" height="55" rx="9"/>
+    <rect x="76" y="161" width="186" height="55" rx="9" stroke="#5fe3c4" fill="#0b554f"/>
+    <rect x="192" y="275" width="246" height="48" rx="9"/>
+  </g>
+  <g text-anchor="middle" font-family="system-ui, sans-serif" fill="#f4fbfc" font-size="20" font-weight="600">
+    <text x="161" y="55">Chat client</text>
+    <text x="460" y="55">Gateway</text>
+    <text x="460" y="195">Router</text>
+    <text x="169" y="195" fill="#92f3d9">KVCue</text>
+    <text x="315" y="306">vLLM worker</text>
+    <g font-weight="400" font-size="17">
+      <text x="108" y="134" fill="#92f3d9">Hint</text>
+      <text x="524" y="134">Send</text>
+      <text x="88" y="241" fill="#92f3d9">Optional</text>
+      <text x="88" y="262" fill="#92f3d9">warm-up</text>
+      <text x="526" y="251">Inference</text>
+    </g>
+  </g>
+</svg>

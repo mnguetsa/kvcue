@@ -1,0 +1,31 @@
+:root {
+  --md-text-font: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --md-code-font: ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+
+[data-md-color-scheme="default"] {
+  --md-typeset-a-color: #006f68;
+  --md-accent-fg-color: #00504c;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-typeset-a-color: #67e3cb;
+  --md-accent-fg-color: #a7f1dc;
+}
+
+.md-typeset h1, .md-typeset h2 {
+  color: var(--md-default-fg-color);
+  font-weight: 650;
+  letter-spacing: -.025em;
+}
+
+.md-typeset .md-button {
+  margin: .25rem .25rem .25rem 0;
+  padding: .5em 1em;
+  border-radius: .4rem;
+  font-size: .9em;
+}
+
+.md-typeset img[src$=".svg"] {
+  width: 100%;
+}
