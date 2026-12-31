@@ -1,9 +1,11 @@
-"""Replay the pinned Qwen consumer trace locally. Save aggregate evidence only."""
+"""Replay the full Qwen arrival stream and report long-history follow-ups."""
 
 import argparse
+import csv
 import json
 from collections import Counter
 from dataclasses import asdict, replace
+from io import StringIO
 from math import ceil
 from pathlib import Path
 from random import Random
@@ -15,7 +17,8 @@ from trace_workload import Options, history_size, load, signals
 
 REFERENCE = Options()
 SEEDS = range(170, 180)
-LENGTHS = (1024, 4096, 7680, 8192, 16384, 32768)
+LONG_HISTORY = 7680
+LENGTHS = (1024, 4096, LONG_HISTORY, 8192, 16384, 32768)
 SWEEPS = {
     "workers": (24, 12, 8, 6),
     "clients": (10, 50, 500),
@@ -74,7 +77,7 @@ def baseline_states(turns, history, base):
         else:
             state = "resident"
         counts[state] += 1
-        if history[i] >= 7680:
+        if history[i] >= LONG_HISTORY:
             counts["long_" + state] += 1
     return counts
 
@@ -122,7 +125,7 @@ def paired(turns, history, opt, policies):
     base = run(turns, opt, hints, "off")
     # Freeze cohorts using only the recorded history and no-hint run. Selecting
     # successful warm-ups would omit the missed and mistimed opportunities.
-    long = [i for i, size in enumerate(history) if size >= 7680]
+    long = [i for i, size in enumerate(history) if size >= LONG_HISTORY]
     cohorts = dict(
         long=long,
         long_evicted=[
@@ -153,8 +156,44 @@ def interval(changes):
     return [pct(means, 2.5), pct(means, 97.5)]
 
 
+def paired_csv(data):
+    """Export only matched long-history results from each reference seed."""
+    output = StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(
+        [
+            "seed",
+            "cohort",
+            "followups",
+            "off_mean_ms",
+            "selective_mean_ms",
+            "mean_change_pct",
+            "off_p95_ms",
+            "selective_p95_ms",
+            "p95_change_pct",
+        ]
+    )
+    for trial in data["reference"]:
+        for name in ("long", "long_evicted"):
+            baseline = trial["arms"]["off"]["cohorts"].get(name)
+            selective = trial["arms"]["selective"]["cohorts"].get(name)
+            if baseline is None and selective is None:
+                continue
+            if not baseline or not selective or baseline["n"] != selective["n"]:
+                raise ValueError("Expected matched long-history follow-ups")
+            writer.writerow(
+                [trial["settings"]["seed"], name, baseline["n"]]
+                + [
+                    f"{value:.6f}"
+                    for field in ("mean", "p95")
+                    for value in (baseline[field], selective[field], selective[field + "_pct"])
+                ]
+            )
+    return output.getvalue()
+
+
 def report(data):
-    """Render saved aggregate measurements without reading the raw trace."""
+    """Keep the original queue and eviction history, score only long follow-ups."""
     trace = data["trace"]
     if (data["source"], data["sha256"], trace["requests"]) != (
         source.URL,
@@ -168,8 +207,6 @@ def report(data):
     settings = runs[0]["settings"]
     seeds = [r["settings"]["seed"] for r in runs]
     seed_label = f"seeds {seeds[0]}–{seeds[-1]}" if len(seeds) > 1 else f"seed {seeds[0]}"
-    arms = {name: [r["arms"][name] for r in runs] for name in POLICIES}
-    selected = arms["selective"]
 
     def avg(rows, field):
         return fmean(r[field] for r in rows)
@@ -182,108 +219,86 @@ def report(data):
             result += f" [{low:+.2f}, {high:+.2f}]"
         return result
 
+    selected = [r["arms"]["selective"]["cohorts"]["long"] for r in runs]
     lines = [
-        "# Qwen Trace A · private cache replay",
+        "# Qwen Trace A · Long-history follow-ups",
         "",
-        "In this CPU simulation, **selective warming** changed mean time to first token (TTFT) by "
-        f"{avg(selected, 'mean_pct'):+.2f}% and p95 by {avg(selected, 'p95_pct'):+.2f}% "
-        f"across all {trace['requests']:,} requests.",
+        "Selective prefetching changed mean time to first token (TTFT) by "
+        f"**{avg(selected, 'mean_pct'):+.2f}%** and p95 by **{avg(selected, 'p95_pct'):+.2f}%** "
+        f"across {selected[0]['n']:,} long-history follow-ups.",
         "",
-        f"[Trace A]({data['source']}) covers {trace['duration_s'] / 3600:.2f} hours, "
-        f"{trace['roots']:,} roots and {trace['followups']:,} follow-ups. "
-        f"The median gap between parent and child submissions was "
-        f"{trace['median_gap_ms'] / 1000:.3f} s. Typing starts are synthetic.",
+        f"This CPU simulation replayed [Trace A]({data['source']}) in full to preserve queues "
+        f"and eviction. Only follow-ups sharing at least {LONG_HISTORY:,} input tokens with the "
+        "previous turn in complete blocks count here. All policies score the same requests, "
+        "including those without hints. The evicted subset requires a completed previous turn "
+        "and zero reused tokens in the no-hint run.",
         "",
-        "## Matched demand",
+        "## Selective prefetching versus no hints",
         "",
-        f"Each policy replays the same arrivals and token counts on {settings['workers']} "
-        f"workers with {settings['slots']} first-come, first-served slots and "
-        f"{settings['capacity']:,} private cache tokens each. A session stays on one worker. "
-        f"The model charges {settings['ms_per_prompt']} ms per uncached prompt token and "
-        f"{settings['ms_per_output']} ms per generated token after the first. "
-        f"Values average per-run statistics for {seed_label}.",
-        "",
-        "| Policy | Mean ms | p95 ms | p99 ms | Within 150 ms | Warm-ups | Prefill change |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Follow-ups | Count per run | Mean off | Mean selective | Mean change | p95 change |",
+        "| --- | ---: | ---: | ---: | ---: | ---: |",
     ]
-    for name, rows in arms.items():
-        cost = f"{avg(rows, 'prefill_pct'):+.2f}%" if name != "off" else "baseline"
+    for key, label in (("long", "All long histories"), ("long_evicted", "Fully evicted subset")):
+        pairs = [
+            (r["arms"]["off"]["cohorts"][key], r["arms"]["selective"]["cohorts"][key])
+            for r in runs
+            if key in r["arms"]["off"]["cohorts"]
+        ]
+        if not pairs:
+            continue
+        baseline, rows = zip(*pairs, strict=True)
+        count = f"{avg(rows, 'n'):,.1f}".removesuffix(".0")
         lines.append(
-            f"| {name} | {avg(rows, 'mean'):.2f} | {avg(rows, 'p95'):.2f} | "
-            f"{avg(rows, 'p99'):.2f} | {avg(rows, 'within_150') / trace['requests']:.2%} | "
-            f"{avg(rows, 'warmups'):,.1f} | {cost} |"
+            f"| {label} | {count} | {avg(baseline, 'mean'):.2f} ms | "
+            f"{avg(rows, 'mean'):.2f} ms | {change(rows, 'mean')} | {change(rows, 'p95')} |"
         )
     lines += [
         "",
-        f"The model assigns sessions to {settings['clients']} synthetic clients. It assumes "
-        f"{settings['lead_ms']:,} ms of notice, {settings['accuracy']:.0%} hint accuracy "
-        f"and {settings['abandonment']:.0%} abandoned starts. Every seventh request "
-        f"({selected[0]['held_count']:,}) has no linked signal.",
-        "",
-        "The always policy prepares each available hinted history. Selective warming "
-        f"reserves a slot for demand and requires at least {settings['min_missing']:,} "
-        "missing tokens. The timer checks for the same conditions 110 s after each "
-        "submission if the history is still current.",
-        "",
-        f"Selective completed {avg(selected, 'ready'):,.1f} correct warm-ups in time per run. "
-        f"{avg(selected, 'more_reuse'):,.1f} increased reuse over the baseline. "
-        f"Wrong and abandoned hints consumed {avg(selected, 'incorrect_prefill'):,.0f} "
-        "uncached prompt tokens per run.",
-        "",
-        "## Selective versus off",
-        "",
-        "Each change averages within-seed percentages. Negative values mean shorter waits. "
+        f"Values average paired runs on one trace ({seed_label}). Each percentage is calculated "
+        "within a seed before averaging. Negative changes mean shorter waits. "
         + (
-            "Brackets give 95% bootstrap intervals over paired seeds on this one trace."
+            "Brackets give 95% bootstrap intervals across seeds."
             if len(seeds) > 1
             else "One quick run cannot estimate uncertainty."
         ),
         "",
-        "| Cohort | Requests per run | Mean TTFT change | p95 change |",
-        "| --- | ---: | ---: | ---: |",
-        f"| All | {trace['requests']:,} | {change(selected, 'mean')} | {change(selected, 'p95')} |",
+        "## Policies on all long histories",
+        "",
+        "| Policy | Mean TTFT | p50 | p95 | p99 |",
+        "| --- | ---: | ---: | ---: | ---: |",
     ]
-    for key, label in (("long", "≥7,680 history tokens"), ("long_evicted", "Long and evicted")):
-        rows = [r["cohorts"][key] for r in selected]
-        lines.append(
-            f"| {label} | {avg(rows, 'n'):,.1f} | {change(rows, 'mean')} | {change(rows, 'p95')} |"
-        )
+    for name in POLICIES:
+        rows = [r["arms"][name]["cohorts"]["long"] for r in runs]
+        times = " | ".join(f"{avg(rows, k):.2f} ms" for k in ("mean", "p50", "p95", "p99"))
+        lines.append(f"| {name} | {times} |")
     lines += [
         "",
-        "Evicted means the parent finished by submission but the no-hint run reused zero "
-        "tokens. Both policies use the same cohort, including requests without hints.",
+        f"The model uses {settings['workers']} workers with {settings['slots']} slots and "
+        f"{settings['capacity']:,} private cache tokens each. It assigns conversations to "
+        f"{settings['clients']} synthetic clients and assumes {settings['lead_ms']:,} ms of "
+        f"notice, {settings['accuracy']:.0%} hint accuracy and {settings['abandonment']:.0%} "
+        "abandoned starts. Every seventh request has no linked signal.",
         "",
-        "### Cost and service checks",
-        "",
-        "| Metric | Change | Proposed limit |",
-        "| --- | ---: | ---: |",
-        f"| Held-out p95 | {change(selected, 'held_p95')} | ≤ +5% |",
-        f"| Total prefill tokens | {change(selected, 'prefill')} | ≤ +5% |",
-        f"| Occupied slot time | {change(selected, 'slot_ms')} | ≤ +5% |",
-        f"| Completed requests per second | {change(selected, 'completed_per_s')} | ≥ −3% |",
-        "",
-        "The proposed benefit targets are 10% lower overall mean and p95 TTFT and 30% "
-        "lower mean for long evicted histories. Prefill and slot time approximate work. "
-        "Completion rate includes draining the last requests under fixed arrivals. "
-        "Production readiness still requires real client timing, sustained GPU load, "
-        "throughput and failure testing.",
+        "Always prepares every available hinted history. Selective reserves a slot for demand "
+        f"and requires at least {settings['min_missing']:,} missing tokens. Timer applies the "
+        "same checks 110 seconds after each submission if the history is still current.",
     ]
     if data["sensitivity"]:
         lines += [
             "",
-            "## One setting at a time",
+            "## Sensitivity on all long histories",
             "",
-            "Selective versus off, paired across the first three seeds at each setting.",
+            "Each row varies one setting and compares selective with off over three seeds.",
             "",
-            "| Setting | Mean | p95 | Held-out p95 | Prefill |",
-            "| --- | ---: | ---: | ---: | ---: |",
+            "| Setting | Mean TTFT change | p95 change |",
+            "| --- | ---: | ---: |",
         ]
         for key, sweep in data["sensitivity"].items():
-            rows = [r["arms"]["selective"] for r in sweep]
-            fields = ("mean_pct", "p95_pct", "held_p95_pct", "prefill_pct")
-            changes = " | ".join(f"{avg(rows, k):+.2f}%" for k in fields)
-            lines.append(f"| `{key}` | {changes} |")
-    lines += ["", "[Aggregate inputs and results](summary.json)"]
+            rows = [r["arms"]["selective"]["cohorts"]["long"] for r in sweep]
+            lines.append(
+                f"| {key} | {avg(rows, 'mean_pct'):+.2f}% | {avg(rows, 'p95_pct'):+.2f}% |"
+            )
+    lines += ["", "[Long-history measurements by seed](qwen-long.csv)"]
     return "\n".join(lines) + "\n"
 
 
@@ -334,8 +349,10 @@ if __name__ == "__main__":
             data = json.loads((args.out / "summary.json").read_text())
         else:
             data = study(args.out, args.quick)
+        rendered = report(data)
+        (args.out / "qwen-long.csv").write_text(paired_csv(data), encoding="utf-8")
         path = args.out / "report.md"
-        path.write_text(report(data), encoding="utf-8")
+        path.write_text(rendered, encoding="utf-8")
         print(f"Report saved to {path}")
     except FileExistsError:
         parser.error("Choose a fresh --out directory or pass --report-only")

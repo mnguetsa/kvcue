@@ -8,7 +8,7 @@ help:
 	@echo "make check  Run lint, format checks and offline tests"
 	@echo "make smoke  Test a running sidecar against a local test worker"
 	@echo "make build  Build the Python wheel and source distribution"
-	@echo "make trace  Fetch or verify Qwen Trace A and replay it locally"
+	@echo "make trace  Replay Qwen Trace A and report long-history follow-ups"
 
 demo:
 	$(RUN) kvcue demo
@@ -25,5 +25,7 @@ build:
 	$(UV) build
 
 trace:
+ifeq (,$(filter --report-only,$(ARGS)))
 	python3 benchmarks/fetch_qwen_trace.py
+endif
 	python3 benchmarks/study_trace.py $(ARGS)

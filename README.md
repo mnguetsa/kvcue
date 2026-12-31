@@ -9,10 +9,11 @@ proceeds through the application’s existing route, even if KVCue is down.
 
 **0.2.0rc2 · Python 3.11+ · Shadow mode by default**
 
-The best opportunity is a long history that has left GPU memory. Across six
-paired A100 probes with that condition, advance preparation saved **115 ms**
-on average. In a simulation of mixed traffic the average saving was **2.4 ms**.
-The [measurements](#results) explain the difference.
+In a replay of Alibaba Qwen conversations, selective prefetching reduced
+mean time to first token by **11.0%** across 1,419 long-history follow-ups
+and by **21.0%** for the subset with fully evicted histories.
+In six controlled A100 comparisons, preparing an evicted 7,680-token history
+saved **115 ms** on average. [See the conditions and limits](#results).
 
 ## Contents
 
@@ -79,40 +80,49 @@ cache reuse on staging. Stop the background service with `kill "$KVCUE_PID"`.
 
 ## Results
 
-The following studies motivated the admission policy. They used earlier
-experiment drivers. The numbers are **not a benchmark of the release candidate**.
+We count a follow-up as **long history** when it shares at least **7,680
+input tokens** with the preceding turn, measured in complete 16-token blocks.
+A long first prompt does not qualify. The metric is time from submission
+to the first generated token (TTFT). Earlier experiments informed the
+admission policy. The packaged release still needs a live workload benchmark.
 
-| Environment and condition | Without preparation | With preparation | Change in mean wait |
-| --- | ---: | ---: | ---: |
-| Two A100s, 7,680 tokens evicted, six paired probes | 190.81 ms | 75.35 ms | −60.5% |
-| Two A100s, same history resident, two pairs | 80.14 ms | 75.92 ms | −5.3% |
-| Qwen trace replay, long and fully evicted | 539.10 ms | 428.00 ms | −21.0% |
-| Qwen trace replay, all long histories | 349.90 ms | 311.82 ms | −11.0% |
-| Qwen trace replay, all 43,058 requests | 242.55 ms | 240.18 ms | −1.0% |
+### Qwen conversation replay
 
-**Hardware.** Two idle A100 40 GB workers ran Qwen3-0.6B, vLLM, Dynamo and
-private LMCache pools. Each pair sent identical follow-ups on a fixed deadline
-and alternated the hinted worker. When both GPU and host missed, one-token
-preparation took 177–187 ms. Even one second of notice was enough. The wait
-includes launch delay. Two partial host restores were excluded. The small
-resident sample cannot establish a dependable gain. [Paired observations](benchmarks/data/history.csv)
+The CPU simulation replayed [Alibaba Qwen Trace A](https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon)
+in its original order to preserve queueing and cache pressure. Only the
+**1,419 qualifying follow-ups across 675 conversations** contribute to the
+results below, including turns that received no hint.
 
-**Local replay.** [Alibaba Qwen Trace A](https://github.com/alibaba-edu/qwen-bailian-usagetraces-anon)
-provided two hours of arrivals, parent links and token counts. Of 1,419
-follow-ups sharing at least 7,680 input tokens, roughly 478 per run had a
-completed parent and zero baseline reuse. The CPU model simulated typing,
-placement, queueing and eviction. Percentage changes average ten paired
-seeds on one trace. Overall p95 time to first token fell **0.9%** and
-uncached prompt work rose **1.6%**. The simpler BLIS replay of one idle,
-evicted follow-up fell from 571.02 to 32.89 ms. A resident follow-up was
-unchanged. [Original experiments](https://github.com/mnguetsa/kvcue/tree/a1d5f038d125d672a3607962c8acb178a7b382d0)
+| Follow-ups | Mean TTFT without hints | With selective prefetching | Mean reduction | p95 reduction |
+| --- | ---: | ---: | ---: | ---: |
+| All long histories | 349.90 ms | 311.82 ms | **11.0%** | 1.83% |
+| Fully evicted subset | 539.10 ms | 428.00 ms | **21.0%** | 0.64% |
 
-**When to skip.** Warming every available history raised simulated p95 by
-4.1%. With only 100 ms of notice, even the selective replay spent 11.3%
-more prefill tokens. In an earlier [A100 load study](benchmarks/data/a100.csv),
-unconditional warming raised p95 by 43.7% when one worker was overloaded.
-An extra request consumes compute and can displace useful KV. Measure
-the impact on other users before enabling live preparation.
+About 478 follow-ups per run met the eviction condition. Their previous turn
+had finished, but the worker reused zero tokens in the no-hint run. Both
+policies scored the same turns. Gains were concentrated in the mean.
+The estimated p95 change for the evicted subset was consistent with no change.
+
+The model simulated one second of notice, 90% hint accuracy and 10% abandoned
+starts. Percentages average the changes within [ten paired runs](benchmarks/data/qwen-long.csv)
+of one trace, so they can differ slightly from ratios of the displayed means.
+
+### Controlled A100 tests
+
+Two idle A100 40 GB workers ran Qwen3-0.6B with vLLM, Dynamo and private
+LMCache pools. Each pair used the same follow-up and submission deadline.
+We alternated which worker received the hint.
+
+| 7,680-token history | Pairs | Mean TTFT without preparation | With preparation | Mean reduction |
+| --- | ---: | ---: | ---: | ---: |
+| Evicted from GPU and host | 6 | 190.81 ms | 75.35 ms | **60.5%** |
+| Already resident | 2 | 80.14 ms | 75.92 ms | 5.3% |
+
+For evicted histories, preparation took 177–187 ms and finished before
+submission with 1, 3 or 10 seconds of notice. It shifted work into typing
+time. The resident sample is too small to establish a reliable benefit.
+Two [partial host restores](benchmarks/data/history.csv) are outside both
+conditions. On a busy worker, extra preparation can delay other requests.
 
 ## Inference architecture
 
@@ -200,8 +210,16 @@ Restart the service after configuration changes.
 | --- | --- |
 | `off` | Ignore all hints. |
 | `shadow` | Check smart eligibility and worker load, count would-be warm-ups, send no generation requests. |
-| `smart` | Warm qualifying histories and adapt the time estimate per tenant and worker. |
+| `smart` | Skip ineligible hints, check worker load and adapt the time estimate per tenant and worker. |
 | `active` | Use a fixed missing-token threshold and timing estimate with explicit cache evidence. |
+
+**A long history can still be skipped.** With the settings below, an
+8,192-token history with 6,144 tokens already cached has only 2,048 missing.
+Smart mode returns `resident_or_short` and sends no prefetch. With all 8,192
+tokens missing and enough notice, it can return `queued` and check the worker.
+If the worker is busy, the [final log](#logs-and-metrics) says `busy` and
+KVCue skips the warm-up. Without a residency estimate, the default decision
+is `unknown_residency`.
 
 ```toml
 [settings]
@@ -401,11 +419,15 @@ together. Re-register active histories after any restart.
   isolated idle staging worker. Enable prefix caching, prompt token details
   and 16-token blocks. The probe requires a same-tenant hit and a different-
   tenant miss. See [the example](examples/verify_vllm.py) for environment variables.
-- `make trace` downloads and verifies the public Trace A file, then writes
-  `runs/qwen/report.md` and `summary.json`. Use `make trace ARGS="--quick --out runs/quick"`
-  for one seed. Pick a fresh output directory for each run. The replay is a
-  separate CPU model with simulated hints, service times and cache limits.
-  It does not execute this SDK or measure live production performance.
+- `make trace` verifies Trace A and replays the full arrival stream on CPU.
+  The long-history report and paired measurements go to `runs/qwen/report.md`
+  and `runs/qwen/qwen-long.csv`. The 7,680-token reporting threshold is
+  independent of the configurable admission thresholds. The simulator uses
+  its own model of service time and cache limits.
+- Use `make trace ARGS="--quick --out runs/quick"` for one seed. Pick a fresh
+  output directory for each new run. To regenerate the long-history results
+  from saved simulation diagnostics in `summary.json`, run
+  `make trace ARGS="--report-only --out runs/qwen"`.
 
 ## Development
 
