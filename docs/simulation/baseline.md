@@ -9,18 +9,18 @@ arrivals before simulation so slow responses cannot reduce offered traffic.
   range uniformly from 10 to 40 ms.
 - Each request selects one of 16 prefix groups, each with a 256-token prefix.
   The suffix contains 16–64 tokens and the output length is 4, 8 or 16 tokens.
-- [Two simulated replicas](../configs/blis/scenario.yaml) serve a Llama 3.1 70B
+- [Two simulated replicas](../../configs/blis/scenario.yaml) serve a Llama 3.1 70B
   configuration with tensor parallelism of four on virtual H200s. This is a
   simulator fixture. It does not select the model for CPU or GPU validation.
 - Each simulated device has 128 MiB of KV budget. BLIS reports 203 usable
-  16-token blocks per worker. The [router](../configs/blis/load-only.yaml)
+  16-token blocks per worker. The [router](../../configs/blis/load-only.yaml)
   scores active requests without a prefix score.
 - Replay supplies a 60-second deadline per request and sets the simulation
   horizon 120 seconds after the last arrival. Verify the outcome counts.
 
 ## Reproduce
 
-Follow the [runbook](runbook.md) for setup and a worked example. Use a fresh directory
+Follow the [runbook](../runbook.md) for setup and a worked example. Use a fresh directory
 for each run to protect past results.
 
 ```sh

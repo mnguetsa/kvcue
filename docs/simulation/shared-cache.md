@@ -1,6 +1,6 @@
 # Variant B · On-demand shared KV storage
 
-The [runbook](runbook.md#6-test-shared-storage) reproduces these experiments
+The [runbook](shared-experiments.md#6-test-shared-storage) reproduces these experiments
 on CPU. They test whether two simulated workers can share KV blocks and
 what they pay to do so. Variant B ignores client hints. The
 [client experiments](client-hints.md) turn them on under the same router.
@@ -9,7 +9,7 @@ what they pay to do so. Variant B ignores client hints. The
 
 Both experiments start cold and replay the same open-loop [baseline](baseline.md)
 trace. Both use the same local KV budget (128 MiB per simulated device),
-two four-way tensor-parallel workers and the same [load-based router](../configs/blis/load-only.yaml).
+two four-way tensor-parallel workers and the same [load-based router](../../configs/blis/load-only.yaml).
 Different execution times can change subsequent worker choices.
 
 B adds a 128 MiB CPU tier per worker and one 512 MiB shared filesystem.
@@ -38,7 +38,7 @@ outside this experiment.
 
 ## Evidence of cross-worker reuse
 
-The [controlled trace](../configs/traces/cross-worker.json) sends two
+The [controlled trace](../../configs/traces/cross-worker.json) sends two
 288-token prompts 500 ms apart. They share the first 256 tokens. In the
 default B run, worker 0 published its first 18 blocks at 95.750 ms. Worker 1
 then read 16 of those blocks after the second arrival. The storage event
@@ -80,7 +80,7 @@ across five seeds.
 
 ## Audit a run
 
-The [report](../src/kvcue/experiments/reporting.py) displays the following
+The [report](../../src/kvcue/experiments/reporting.py) displays the following
 values from `summary.json` under `backend.shared`.
 
 | Measurement | Interpretation |
@@ -104,15 +104,15 @@ scenario. The request CSV remains identical to A.
 
 BLIS v0.26.3 shares [block files](https://github.com/inference-sim/inference-sim/blob/v0.26.3/cmd/engine_tier_storage.go)
 across replicas. In a control using the stock binary, even a one-byte
-filesystem returned a 256-token hit. The [build script](../scripts/build_blis.py)
-therefore applies a [small patch](../scripts/blis/storage.patch) to a temporary
+filesystem returned a 256-token hit. The [build script](../../scripts/build_blis.py)
+therefore applies a [small patch](../../scripts/blis/storage.patch) to a temporary
 copy of the pinned simulator for B. It keeps A's executable untouched.
 
-The patch connects the simulated filesystem to the [Python directory](../src/kvcue/cache/shared.py)
+The patch connects the simulated filesystem to the [Python directory](../../src/kvcue/cache/shared.py)
 over a private socket. It also accounts for all four shards on the shared
 link. Each 16-token block occupies 655,360 bytes per shard and 2,621,440 bytes
 across the worker. A 40 MiB read took 5.992 simulated ms in the controlled
-Gen4 case. The [adapter](../src/kvcue/adapters/blis_storage.py) rejects
+Gen4 case. The [adapter](../../src/kvcue/adapters/blis_storage.py) rejects
 incompatible block sizing. The timing model targets this colocated configuration.
 Storage device coefficients are assumptions. The bytes describe shared storage
 I/O on one virtual node. No cross-node network is modeled.
@@ -120,4 +120,4 @@ I/O on one virtual node. No cross-node network is modeled.
 The patch modifies the engine driver, tier timing, vLLM tier binding and
 filesystem callbacks of [BLIS v0.26.3](https://github.com/inference-sim/inference-sim/tree/v0.26.3).
 The filesystem implementation derives from vLLM, copyright contributors to
-the vLLM project. See the [upstream Apache 2.0 license](../scripts/blis/LICENSE).
+the vLLM project. See the [upstream Apache 2.0 license](../../scripts/blis/LICENSE).

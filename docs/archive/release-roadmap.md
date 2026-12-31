@@ -1,19 +1,17 @@
-# From research to a public KVCue release
+# Deferred release plan
 
-The current repository is a research workspace. The next two milestones
-begin **after the serving results have been reproduced, reviewed and
-accepted as official**. A completed script or a successful CPU test alone
-does not satisfy that condition. These are plans. No public package,
-production deployment or repository cleanup has taken place.
+This historical proposal describes possible release criteria. The
+[research findings](../findings.md) give no basis for a production rollout.
 
 ## Finish milestone 7 · Evidence for the release decision
 
-- Run the [serving comparison](serving.md) on approved GPUs. Preserve the
+- Run the [worker-local comparison](../serving/worker-local.md) on approved GPUs.
+  Keep the [shared-cache results](../serving/shared-hardware.md) separate. Preserve the
   pinned versions, schedules, per-request observations, resource limits,
   errors, host metadata and cold-start procedure.
-- Demonstrate authorized cross-client reuse and verify the private
-  negative controls. Confirm that the busy worker really queued work
-  and that the alternate worker retrieved compatible state.
+- Verify same-worker host restores, authorized public reuse and private
+  isolation. Confirm that a prefix held only by A misses on B. Check
+  queue pressure and measure the cost of recomputing on B.
 - Inspect failed and unhinted requests, scheduling delays, cache evidence,
   wasted work, memory and bandwidth. Reproduce the result on fresh runs.
   State uncertainty and separate measured benefits from modeled ones.

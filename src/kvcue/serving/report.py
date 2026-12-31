@@ -121,6 +121,7 @@ def read_arm(root: Path, arm: str, expected: dict):
         **{f"p{p}_ms": percentile(times, p) for p in (50, 95, 99)},
         p95_unhinted_ms=percentile(unhinted, 95),
         p95_lag_ms=percentile([r["lag_ms"] for r in demand], 95),
+        p95_pressure_lag_ms=percentile([r["lag_ms"] for r in pressure], 95),
         goodput_rps=sum(t <= settings.slo_ms for t in times) / seconds,
         window_s=seconds,
         alternate_worker=sum(r["worker"] == target for r in ok),
@@ -128,6 +129,10 @@ def read_arm(root: Path, arm: str, expected: dict):
         cache_observations=len(cached),
         cached_tokens=sum(cached) if cached else None,
         external_tokens_on_target=extra,
+        l2_chunks_on_target=delta[target].get(
+            "lmcache_mp_l2_prefetch_load_completed_chunks_total",
+            delta[target].get("lmcache_mp_l2_prefetch_load_completed_total"),
+        ),
         isolation=check["isolation"],
         ttft_sources=dict(Counter(r["ttft_source"] for r in ok)),
         signals=len(hints),
@@ -176,8 +181,8 @@ def summarize(root):
         "per second. Missing measurements appear as an em dash.",
         "",
         "| Scenario | Seed | Arm | Errors / sent | p50 | p95 | p99 | Unhinted p95 | "
-        "Goodput | Driver lag p95 | Routed to B | Peak waiting on A |",
-        "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "Goodput | Driver lag p95 | Pressure lag p95 | Routed to B | Peak waiting on A |",
+        "| --- | ---: | --- |" + " ---: |" * 10,
     ]
     for r in rows:
         values = " | ".join(
@@ -189,6 +194,7 @@ def summarize(root):
                 "p95_unhinted_ms",
                 "goodput_rps",
                 "p95_lag_ms",
+                "p95_pressure_lag_ms",
                 "alternate_worker",
                 "max_owner_waiting",
             )
@@ -202,8 +208,8 @@ def summarize(root):
         "## Paired TTFT changes",
         "",
         "Mean difference in per-seed p95 with range. Negative favors the first arm. "
-        "Withhold comparisons with errors, missing predictor signals or no observed "
-        "queue on the busy owner.",
+        "Withhold comparisons with errors, unverified isolation, missing predictor signals "
+        "or no observed queue on the busy owner.",
         "",
     ]
     for scenario in manifest["scenarios"]:
@@ -212,6 +218,7 @@ def summarize(root):
         def valid(r):
             return not (
                 r["errors"]
+                or r["isolation"] != "observed"
                 or r["pressure_errors"]
                 or r["warm_outcomes"].get("error")
                 or (r["scenario"] == "busy-owner" and not r["max_owner_waiting"])
@@ -231,20 +238,23 @@ def summarize(root):
         "",
         "## Cache evidence",
         "",
-        "| Scenario | Seed | Arm | Signals | Charged MiB | Warm errors | Loads | "
-        "Ready + route + hit | Target external tokens | Isolation |",
-        "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+        "| Scenario | Seed | Arm | Signals | Charged MiB | Warm errors | Positive warms | "
+        "Ready + route + hit | B L2 chunks | B external tokens | Isolation |",
+        "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for r in rows:
         lines.append(
             f"| {r['scenario']} | {r['seed']} | {r['arm']} | {r['signals']} | "
             f"{r['charged_bytes'] / 2**20:.1f} | {r['warm_outcomes'].get('error', 0)} | "
-            f"{r['loaded']} | {r['matched']} | {fmt(r['external_tokens_on_target'])} | "
+            f"{r['loaded']} | {r['matched']} | {fmt(r['l2_chunks_on_target'])} | "
+            f"{fmt(r['external_tokens_on_target'])} | "
             f"{r['isolation']} |"
         )
     lines += [
         "",
-        "Charged bytes are reservations. Loads count positive L2 warm responses. "
+        "Charged bytes are reservations. A positive warm can find keys already in L1. "
+        "B L2 chunks counts completed loads on B from both hints and ordinary requests. "
+        "B external tokens counts reuse reported by vLLM. "
         "A match also requires timely completion, the same prefix, the warmed worker and "
         "a reported cached prefix. This cannot prove that the warm caused the hit.",
         "",

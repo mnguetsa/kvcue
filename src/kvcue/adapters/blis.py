@@ -27,7 +27,12 @@ FIELDS = (
 
 
 def encode_trace(
-    trace: Trace, directory: Path, *, shared: bool = False, jobs: dict[int, Warmup] | None = None
+    trace: Trace,
+    directory: Path,
+    *,
+    shared: bool = False,
+    jobs: dict[int, Warmup] | None = None,
+    affinity_clients: tuple[str, ...] = (),
 ) -> None:
     # BLIS treats "generated" as a record of the original deployment, with no tiers.
     # "converted" lets the scenario specify offload for a portable demand-only trace.
@@ -46,14 +51,21 @@ def encode_trace(
         records.extend(
             (j.request.arrival_us, i, j.request, j.deadline_us) for i, j in (jobs or {}).items()
         )
+        rounds = dict.fromkeys(affinity_clients, 0)
         for _, i, req, deadline in sorted(records):
+            session = req.client_id if req.client_id in rounds and i < len(trace.requests) else ""
+            turn = rounds.get(session, 0)
+            if session:
+                # BLIS derives a session's synthetic suffix from its round index.
+                rounds[session] += 1
             # BLIS adds prefix_length to input_tokens when reconstructing a prompt.
             writer.writerow(
                 dict(
                     request_id=i,
                     client_id=req.client_id,
                     tenant_id="public",
-                    round_index=0,
+                    session_id=session,
+                    round_index=turn,
                     prefix_group=trace.prefix_label(req) if req.prefix_tokens else "",
                     prefix_length=req.prefix_tokens,
                     streaming="true",
@@ -264,7 +276,13 @@ class BlisBackend:
         scenario = self.routing.prepare(
             self.config, directory, "shared.yaml" if bridge else "scenario.yaml"
         )
-        encode_trace(trace, directory, shared=bridge is not None, jobs=jobs)
+        encode_trace(
+            trace,
+            directory,
+            shared=bridge is not None,
+            jobs=jobs,
+            affinity_clients=self.routing.affinity_clients,
+        )
         last_arrival = max(
             [
                 trace.requests[-1].arrival_us,

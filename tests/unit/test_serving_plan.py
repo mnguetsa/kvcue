@@ -69,8 +69,24 @@ def test_late_duplicate_and_budget_credits():
     assert gate.admit(1502, 1500, 1, "b") == "bandwidth"
 
 
+def test_mp_unit_suffixes_and_first_transfer():
+    _, values = parse(
+        'lmcache_mp_l2_store_completed_objects_chunks_total{l2_name="fs"} 3.0\n'
+        'lmcache_mp_l2_prefetch_load_completed_chunks_total{l2_name="fs"} 2.0\n'
+        "lmcache_mp_l1_evicted_chunks_total 1.0\n"
+        "lmcache_mp_l2_usage_bytes 8192.0\n",
+        engine=False,
+    )
+    assert changes({"node": {}}, {"node": values})["node"] == {
+        "lmcache_mp_l2_store_completed_objects_chunks_total": 3,
+        "lmcache_mp_l2_prefetch_load_completed_chunks_total": 2,
+        "lmcache_mp_l1_evicted_chunks_total": 1,
+    }
+
+
 def test_metric_labels_counters_and_resets():
     worker, values = parse(
+        'vllm:lmcache_mp_kv_events_buffered{worker_id="9123456789876543210"} 2\n'
         "# TYPE vllm:request_success_total counter\n"
         'vllm:request_success_total{reason="stop",worker_id="10"} 3\n'
         'vllm:request_success_total{reason="length",worker_id="10"} 2\n'

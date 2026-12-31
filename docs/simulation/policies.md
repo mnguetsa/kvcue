@@ -7,10 +7,10 @@ limit on speculative reads, client hints reduced mean time to first
 token (TTFT) by 7.1% versus shared routing alone. P95 improved by only
 0.043 ms. At 512 tokens with busier workers, hints increased p95.
 
-[Reproduce the studies](runbook.md#13-test-shared-io-policies) or read
-the [architecture](architecture.md#decision-006--decide-before-shared-transfers-start),
-[study plan](../src/kvcue/experiments/policy_study.py) and
-[online decisions](../src/kvcue/gateway/io_policy.py). All times are
+[Reproduce the studies](parameter-sweeps.md#13-test-shared-io-policies) or read
+the [architecture](../architecture.md#decision-006--decide-before-shared-transfers-start),
+[study plan](../../src/kvcue/experiments/policy_study.py) and
+[online decisions](../../src/kvcue/gateway/io_policy.py). All times are
 BLIS simulations of synthetic workloads.
 
 ## 1. Can we avoid duplicate writes?
@@ -214,7 +214,7 @@ The [projection experiment](#final-demand-decision) relaxes both assumptions.
 - The 80 original control replays for local, shared, unrestricted client
   and unrestricted server policies reproduced the previous per-request
   results byte for byte with filtering disabled. The
-  [offline audit](../src/kvcue/experiments/policy_audit.py) checks demand,
+  [offline audit](../../src/kvcue/experiments/policy_audit.py) checks demand,
   charged speculative bytes, write outcomes and the decision behind
   each new shared read.
 - The study uses simulated storage timing and zero-cost directory checks.
@@ -252,7 +252,7 @@ new demand reads. Speculative admission and routing are unchanged.
 Each cell is the mean of five per-replay p95 TTFT values in ms. We ran
 190 additional cold replays of 400 requests each. All 76,000 requests
 completed. These are new draws from the same synthetic workload family.
-See the [reproduction commands](runbook.md#replay-the-final-decision).
+See the [reproduction commands](parameter-sweeps.md#replay-the-final-decision).
 
 | Storage · tokens · spacing | Signal | Fetch | Recompute | Adaptive | Projected |
 | --- | --- | ---: | ---: | ---: | ---: |
@@ -271,5 +271,5 @@ change future cache contents, so totals can differ between policies.
 
 At the same 256 MiB/s speculative cap, the client signal added 3.769 ms
 to projected p95 relative to no signal on busy Gen4. The server predictor
-reduced it by 1.258 ms. The [CPU test](hardware.md) isolates the cost of
+reduced it by 1.258 ms. The [CPU test](../serving/cpu-transport.md) isolates the cost of
 moving real KV before drawing further conclusions about advance signals.

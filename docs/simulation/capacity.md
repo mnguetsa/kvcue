@@ -6,10 +6,10 @@ At 1 GiB, direct reads reduced mean p95 time to first token (TTFT) from
 off. All five seeds improved. The fastest policy overall was still
 **local KV with cache-aware routing at 89.373 ms**.
 
-[Reproduce the study](runbook.md#11-sweep-shared-cache-capacity) or inspect
-the [experiment plan](../src/kvcue/experiments/capacity.py) and
-[analysis](../src/kvcue/experiments/capacity_report.py). These are BLIS
-simulations on synthetic demand. Hardware validation remains open.
+[Reproduce the study](parameter-sweeps.md#11-sweep-shared-cache-capacity) or inspect
+the [experiment plan](../../src/kvcue/experiments/capacity.py) and
+[analysis](../../src/kvcue/experiments/capacity_report.py). These are BLIS
+simulations on synthetic demand. The hardware studies used different workloads and capacities.
 
 **Simulator version.** These tables record the original transfer extension.
 After the [event-ordering fix](transfers.md#how-a-dedicated-read-works),
@@ -123,7 +123,7 @@ cost to storage bandwidth. See the [earlier timing controls](ttft-analysis.md).
 
 - Seeds 42–46 each generate 1,000 open-loop arrivals across eight clients.
   Hints reference earlier authorized submissions with 100 ms of notice.
-  The two-worker [scenario](../configs/blis/scenario.yaml) keeps 128 MiB
+  The two-worker [scenario](../../configs/blis/scenario.yaml) keeps 128 MiB
   of device KV per worker. Shared runs use 128 MiB of host memory per
   worker and one bounded store with `nvme_gen4` timing.
 - A single transfer-enabled BLIS build runs three local controls and six

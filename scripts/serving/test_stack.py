@@ -36,6 +36,8 @@ def test_two_worker_contract():
         assert kv["kv_connector"] == "LMCacheMPConnector"
         assert kv["kv_connector_extra_config"]["lmcache.mp.port"] == int(option(server, "--port"))
         assert option(worker, "--revision") == runtime.REVISION
+        assert option(worker, "--model") == runtime.CACHE_MODEL
+        assert option(worker, "--served-model-name") == runtime.MODEL
         assert option(worker, "--max-num-seqs") == "8"
         assert option(worker, "--dtype") == "bfloat16"
         assert option(worker, "--block-size") == "16"
@@ -43,8 +45,31 @@ def test_two_worker_contract():
         assert events["enable_kv_cache_events"] and events["endpoint"].endswith(str(20080 + i))
 
 
+def test_private_host_pools_and_gpu_pressure():
+    caches, private = runtime.commands("private")
+    _, local = runtime.commands("local")
+    _, shared = runtime.commands("shared")
+    assert private[0] == local[0]
+    assert len(caches) == 2
+    for i, (device, server) in enumerate(caches):
+        env, worker = private[i + 1]
+        assert device["CUDA_VISIBLE_DEVICES"] == env["CUDA_VISIBLE_DEVICES"] == str(i)
+        assert option(server, "--l1-size-gb") == "2"
+        assert option(server, "--http-port") == str(8080 + i)
+        assert "--l2-adapter" not in server
+        assert option(server, "--port") == str(5555 + i)
+        kv = json.loads(option(worker, "--kv-transfer-config"))
+        assert kv["kv_connector_extra_config"] == {
+            "lmcache.mp.host": "127.0.0.1",
+            "lmcache.mp.port": 5555 + i,
+        }
+        assert "--num-gpu-blocks-override" not in worker
+        assert "--num-gpu-blocks-override" not in local[i + 1][1]
+        assert "--num-gpu-blocks-override" not in shared[i + 1][1]
+
+
 def test_launch_limits():
-    for mode, count in (("local", 3), ("shared", 5)):
+    for mode, count in (("local", 3), ("private", 5), ("shared", 5)):
         cmd = stack.launch(mode, "sha256:image")
         ports = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--publish"]
         assert len(ports) == count and all(p.startswith("127.0.0.1:") for p in ports)
@@ -58,7 +83,7 @@ def test_registered_layout_required():
     status = {
         "chunk_size": 256,
         "registered_gpu_ids": [0],
-        "cache_context_meta": {"0": {"model_name": runtime.MODEL, "world_size": 1}},
+        "cache_context_meta": {"0": {"model_name": runtime.CACHE_MODEL, "world_size": 1}},
     }
 
     def response(port, path):
@@ -74,11 +99,19 @@ def test_registered_layout_required():
 
     with patch.object(stack, "read", response):
         assert stack.ready("shared")
+        assert stack.ready("private")
+        status["cache_context_meta"]["0"]["model_name"] = runtime.MODEL
+        with pytest.raises(RuntimeError, match="TP1"):
+            stack.ready("shared")
+        with pytest.raises(RuntimeError, match="TP1"):
+            stack.ready("private")
+        status["cache_context_meta"]["0"]["model_name"] = runtime.CACHE_MODEL
         status["cache_context_meta"]["0"]["world_size"] = 2
         with pytest.raises(RuntimeError, match="TP1"):
             stack.ready("shared")
         status["registered_gpu_ids"] = []
         assert not stack.ready("shared")
+        assert not stack.ready("private")
         assert stack.ready("local")
 
 

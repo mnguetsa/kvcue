@@ -1,0 +1,7 @@
+# Linux CPU environment for Mocker and the Dynamo replay adapter.
+--find-links https://pypi.nvidia.com/aisim/
+ai-dynamo==1.8.0
+ai-dynamo-runtime==1.8.0
+aisim==0.15.0
+pydantic==2.13.5
+transformers==4.57.3

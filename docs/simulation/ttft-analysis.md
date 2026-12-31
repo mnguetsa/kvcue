@@ -44,7 +44,7 @@ The worker first scheduled it at 231.967 ms. Its first token arrived at
 
 ## What changed the gap
 
-The [replay command](runbook.md#7-diagnose-ttft) runs 12 conditions for each
+The [replay command](shared-experiments.md#7-diagnose-ttft) runs 12 conditions for each
 seed from 42 through 46. All 60 replays completed all 1,000 requests without
 preemption. Spacing multiplies arrival timestamps and preserves the prompts,
 order and output lengths. The one-token control preserves original arrivals
@@ -61,9 +61,9 @@ same input. Ranges give the smallest and largest paired p95 gaps across seeds.
 
 Two storage controls use the original workload.
 
-- **10× read bandwidth.** The [coefficient override](../configs/diagnostics/fast-read/coefficients/cost-model-offload-tiers.yaml)
+- **10× read bandwidth.** The [coefficient override](../../configs/diagnostics/fast-read/coefficients/cost-model-offload-tiers.yaml)
   raises the simulated read rate from 7,000 to 70,000 bytes/µs. On the
-  [two-request probe](../configs/traces/cross-worker.json) the same 40 MiB
+  [two-request probe](../../configs/traces/cross-worker.json) the same 40 MiB
   job fell from 5.992 to 0.869 ms. Under load B's p95 was 157.993 ms on
   seed 42. The change from standard B ranged from −1.276 to +3.047 ms
   across seeds. Faster reads alone did little to reduce the wait.

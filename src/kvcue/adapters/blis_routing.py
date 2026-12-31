@@ -23,6 +23,7 @@ class Routing:
     name: str = "load-only"
     kv_event_delay_us: int = 0
     explain: bool = False
+    affinity_clients: tuple[str, ...] = ()
 
     def __post_init__(self):
         if self.name not in POLICIES:
@@ -31,6 +32,8 @@ class Routing:
             raise ValueError("KV event delay must be a nonnegative integer in microseconds")
         if self.kv_event_delay_us and not POLICIES[self.name].get("prefix"):
             raise ValueError("KV event delay requires a routing policy with a prefix weight")
+        if self.affinity_clients and (self.name == "load-only" or self.explain):
+            raise ValueError("background affinity requires a scored router without score logs")
 
     def prepare(self, config: Path, directory: Path, scenario: str) -> str:
         """Retain the reference inputs alongside the actual replay scenario."""
@@ -47,6 +50,23 @@ class Routing:
         picker = Template((directory / template).read_text(encoding="utf-8")).substitute(
             model=models[0], block_tokens=blocks[0], **POLICIES[self.name]
         )
+        if self.affinity_clients:
+            # Keep BLIS's default endpoint selection and enable its experimental
+            # session scorer. Only background requests carry a session header.
+            flags = (
+                "epp_flags: [--endpoint-selector=llm-d.ai/inference-serving=true, "
+                "--endpoint-target-ports=8000, --allow-experimental-plugins]"
+            )
+            text = text.replace(reference, f"{flags}\n  {reference}")
+            picker = picker.replace(
+                "  - type: max-score-picker",
+                "  - type: session-affinity-scorer\n"
+                "    parameters: {strategy: session_id}\n  - type: max-score-picker",
+            ).replace(
+                "      - pluginRef: max-score-picker",
+                "      - pluginRef: session-affinity-scorer\n"
+                "        weight: 100\n      - pluginRef: max-score-picker",
+            )
         (directory / "picker.yaml").write_text(picker, encoding="utf-8")
         (directory / "routed.yaml").write_text(
             text.replace(reference, "endpoint_picker_config: picker.yaml"), encoding="utf-8"
@@ -66,6 +86,7 @@ class Routing:
             "kv_event_delay_us": self.kv_event_delay_us,
             "scenario": scenario,
             "explain": self.explain,
+            **({"affinity_clients": list(self.affinity_clients)} if self.affinity_clients else {}),
         }
 
 

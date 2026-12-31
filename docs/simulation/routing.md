@@ -6,8 +6,8 @@ helped a client bypass a busy worker in a controlled example. The two
 outcomes answer different questions. One measures the wait for a particular
 follow-up. The other includes the effect of extra work on all clients.
 
-[Run the experiment and inspect a decision](runbook.md#9-compare-routing-policies)
-or read the [study script](../scripts/study_routing.py). All times below
+[Run the experiment and inspect a decision](shared-experiments.md#9-compare-routing-policies)
+or read the [study script](../../scripts/study_routing.py). All times below
 come from BLIS v0.26.3 on its simulated clock.
 
 ## What the router knows
@@ -38,7 +38,7 @@ A previous placement never forces the next one.
   hide a match or leave stale information. Workers check actual reuse after
   routing and can fetch or recompute missing blocks.
 
-The [weights](../src/kvcue/adapters/blis_routing.py) are heuristics. With
+The [weights](../../src/kvcue/adapters/blis_routing.py) are heuristics. With
 equal queue scores, a three-point advantage for an idle worker over the
 busiest one outweighs a two-point local match. At equal load, locality
 breaks the tie. The diagnostic raises the maximum prefix bonus to six.
@@ -47,14 +47,14 @@ score. Storage and worker limits still apply during execution.
 
 ## Three decisions to inspect
 
-**Two public prefixes.** In [multi-client](../configs/traces/multi-client.json),
+**Two public prefixes.** In [multi-client](../../configs/traces/multi-client.json),
 each follow-up uses a prefix published by the other client. Without hints,
 load-only and load-queue each read 80 MiB from shared storage. Cache-aware
 routing sends both clients to workers that already have their blocks.
 Shared reads fall to zero and both follow-ups drop from 46.436 to 37.064 ms.
 Adding hints leaves those times unchanged.
 
-**One busy source.** In [busy-worker](../configs/traces/busy-worker.json),
+**One busy source.** In [busy-worker](../../configs/traces/busy-worker.json),
 worker 0 holds a private 256-token prefix and has 12 requests in flight.
 Worker 1 is idle. Demand ID 25 has 18 blocks, of which 16 are cached.
 Without hints the scores are
@@ -70,7 +70,7 @@ takes **44.444 ms**. With an early hint, worker 1 can fetch before demand
 and the follow-up takes **37.064 ms** under either policy. All-demand p95
 remains 1,284.906 ms because the background burst dominates the tail.
 
-**Three clients want the same prefix.** In [hot-prefix](../configs/traces/hot-prefix.json),
+**Three clients want the same prefix.** In [hot-prefix](../../configs/traces/hot-prefix.json),
 alpha publishes a public prefix. Beta, gamma and delta send overlapping
 hints. The gateway dispatches one warm-up and suppresses two duplicates.
 Their final requests arrive 5 ms apart. With hints, cache-aware routing
@@ -118,6 +118,6 @@ in D.
 These are observed ranges for one synthetic traffic model. A warm-up is
 a one-token generation that can read, compute and write KV. A dedicated
 transfer service could impose different costs. Establishing where hints
-pay off requires varying load, reuse and resource limits. Hardware latency
-and serving cost remain unmeasured. The [follow-up study](transfers.md)
+pay off requires varying load, reuse and resource limits. This simulation did not measure hardware latency
+or serving cost. The [follow-up study](transfers.md)
 compares this warm-up with dedicated reads and adaptive admission.

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kvcue.serving.plan import ARMS, CHUNK, MODEL, REVISION, Plan, schedule
+from kvcue.serving.plan import ARMS, CACHE_MODEL, CHUNK, MODEL, REVISION, Plan, schedule
 from kvcue.serving.probes import Endpoints
 from kvcue.serving.report import read_arm, summarize
 from kvcue.serving.run import execute, write
@@ -23,6 +23,7 @@ FIELDS = {
     "world_size": {"type": "integer"},
     "token_ids": {"type": "array", "items": {"type": "integer"}},
     "cache_salt": {"type": "string"},
+    "tags": {"type": "object"},
 }
 POST = {
     "requestBody": {"content": {"application/json": {"schema": {"properties": FIELDS}}}},
@@ -85,6 +86,10 @@ def fixture_services(monkeypatch):
                 self.reply({}, 404)
 
         def warm(self, data):
+            if data.get("model_name") != CACHE_MODEL:
+                return self.reply({"detail": "wrong cache namespace"}, 422)
+            if data.get("tags") != {"revision": REVISION}:
+                return self.reply({"detail": "wrong model revision"}, 422)
             ids = data["token_ids"]
             state.warms.append(len(ids))
             if state.fail_warm and len(state.warms) > 1:
@@ -101,6 +106,8 @@ def fixture_services(monkeypatch):
             self.reply(dict(status="submitted", request_id=job, chunks=chunks), 202)
 
         def generate(self, data):
+            if data.get("model") != MODEL:
+                return self.reply({"detail": "wrong serving model"}, 422)
             pin = self.headers.get("x-dynamo-worker-instance-id")
             node = pin or TARGET
             prompt = data["prompt"]
@@ -184,6 +191,8 @@ def test_serving_arms(tmp_path, stack, arm):
     assert execute(root, trace, arm, stack.endpoints) == 0
     result = read_arm(root, arm, trace)
     assert result["alternate_worker"] == plan.requests
+    assert (result["p95_pressure_lag_ms"] is not None) == bool(trace["pressure"])
+    assert result["l2_chunks_on_target"] == (len(stack.warms) - 1 if stack.shared else None)
     assert (
         result["external_tokens_on_target"] > 0
         if stack.shared

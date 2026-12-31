@@ -7,10 +7,10 @@ they cut average time to first token (TTFT) by **18.5%** and p99 by
 and writes by 167%. For this workload, the research question is whether
 we can keep the latency benefit with less traffic.
 
-[Reproduce the studies](runbook.md#12-test-prefix-length-and-client-signals)
-or inspect the [workload generator](../src/kvcue/experiments/prefix_workload.py),
-[experiment plan](../src/kvcue/experiments/prefix_study.py) and
-[paired analysis](../src/kvcue/experiments/prefix_report.py). All numbers
+[Reproduce the studies](parameter-sweeps.md#12-test-prefix-length-and-client-signals)
+or inspect the [workload generator](../../src/kvcue/experiments/prefix_workload.py),
+[experiment plan](../../src/kvcue/experiments/prefix_study.py) and
+[paired analysis](../../src/kvcue/experiments/prefix_report.py). All numbers
 come from BLIS simulations of synthetic requests.
 
 ## Follow-up on ten fresh seeds
@@ -60,7 +60,7 @@ earlier, with little change in how much prompt work the workers avoid.
 ### Why did write traffic grow?
 
 At 1,024 tokens, Direct spent **63% of its write traffic on duplicates**.
-The [storage bridge](../src/kvcue/adapters/blis_storage.py) charges for a
+The [storage bridge](../../src/kvcue/adapters/blis_storage.py) charges for a
 scheduled transfer before the directory checks which blocks are already
 present. The storage logs confirm that every scheduled write block was
 accepted in both follow-ups. For these runs we can subtract newly
@@ -192,7 +192,7 @@ calibration on one idle worker. The two requests arrive two seconds
 apart with 32 suffix tokens and eight output tokens. Subtract warm TTFT
 from cold TTFT and divide by the number of prefix blocks. Rounding down
 gave 784, 786, 1,063 and 1,073 microseconds per block in increasing
-length order. The [admission rule](../src/kvcue/gateway/admission.py)
+length order. The [admission rule](../../src/kvcue/gateway/admission.py)
 multiplies idle read time by one plus the number of competing transfers
 on the busiest link. It skips reads estimated to take at least 99 ms
 after dispatch or at least the estimated prefill time for missing blocks.

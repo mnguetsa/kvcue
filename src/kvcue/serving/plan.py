@@ -7,6 +7,7 @@ from kvcue.contracts import Request
 from kvcue.experiments.prefix_workload import predict
 
 MODEL = "Qwen/Qwen3-0.6B"
+CACHE_MODEL = "/tmp/qwen3-0.6b"  # Pinned engine path inside the serving container.
 REVISION = "c1899de289a04d12100db370d81485cdf75e47ca"
 CHUNK = 256
 KV_BYTES_PER_TOKEN = 2 * 28 * 8 * 128 * 2  # K and V, layers, KV heads, head dim, BF16

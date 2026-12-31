@@ -6,8 +6,8 @@ first token (TTFT) by 7.380 ms without speculative inference.** Under
 sustained traffic the change in p95 went in both directions. Most reserved
 hints either already had a local copy or lacked enough shared blocks.
 
-[Run these experiments](runbook.md#10-test-direct-kv-transfers) with the
-[study script](../scripts/study_transfers.py). All numbers are simulated.
+[Run these experiments](shared-experiments.md#10-test-direct-kv-transfers) with the
+[study script](../../scripts/study_transfers.py). All numbers are simulated.
 
 ## What changes between runs
 
@@ -25,21 +25,21 @@ and arrival times fixed.
 
 ### How a dedicated read works
 
-1. The [gateway](../src/kvcue/gateway/signals.py) checks the source
+1. The [gateway](../../src/kvcue/gateway/signals.py) checks the source
    reference and permissions. Private prefixes remain scoped to a client.
    Only allowlisted public prefixes can cross clients. The same reservation
    policy applies to D1–D3, with one per client, two total, at most 512
    prefix tokens and a one-second lifetime cap.
-2. After 1 ms, the [BLIS extension](../scripts/blis/transfer.patch) derives
+2. After 1 ms, the [BLIS extension](../../scripts/blis/transfer.patch) derives
    native block keys from the already submitted prefix. The Python
-   [policy](../src/kvcue/gateway/admission.py) ranks workers using the
+   [policy](../../src/kvcue/gateway/admission.py) ranks workers using the
    configured routing weights on current running plus waiting requests,
    waiting queue depth and the fraction of complete blocks present. The
    first worker wins ties. A fully local target needs no read. An incomplete
    shared set, insufficient worker capacity or a sub-block prefix also
    ends the attempt without speculative computation.
 3. An approved read competes in the same BLIS link arbiter as demand
-   reads. The [storage bridge](../src/kvcue/adapters/blis_transfer.py)
+   reads. The [storage bridge](../../src/kvcue/adapters/blis_transfer.py)
    revalidates the files on completion. An expired or cancelled transfer
    still consumes bandwidth if it started. It cannot install after its
    deadline. A changed local dependency or insufficient space at completion
@@ -85,19 +85,19 @@ estimate to differ from actual notice.
 
 ## Controlled results
 
-- **[Two clients](../configs/traces/multi-client.json).** Both prefixes
+- **[Two clients](../../configs/traces/multi-client.json).** Both prefixes
   are already on suitable workers. D1 records two local matches. D2
   and D3 avoid both jobs and achieve the same 37.064 ms per follow-up.
-- **[Busy source](../configs/traces/busy-worker.json).** Worker 0 has
+- **[Busy source](../../configs/traces/busy-worker.json).** Worker 0 has
   eight running requests and four waiting. Worker 1 reads 16 private
   blocks (40 MiB) from 401.000 to 406.992 ms. Demand arrives at 601 ms
   and reuses 256 tokens locally. Without hints it reads the same bytes
   after submission. TTFT falls from 44.444 to 37.064 ms. All-demand p95
   stays at 1,284.906 ms because of the background burst.
-- **[One popular prefix](../configs/traces/hot-prefix.json).** Three
+- **[One popular prefix](../../configs/traces/hot-prefix.json).** Three
   clients signal for the same public prefix. One reservation finds a
   local copy and two duplicates are suppressed. Demand can still move.
-- **[Competing reads](../configs/traces/competing-reads.json).** Two
+- **[Competing reads](../../configs/traces/competing-reads.json).** Two
   clients signal for different prefixes published by a third. D2 reads
   80 MiB. Both reads take 10.984 ms as they overlap on the shared link.
   D3 skips the second read and the first takes 5.992 ms. The first

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from kvcue.gateway.io_policy import IOPolicy, SpeculativeBudget
 from kvcue.serving.metrics import changes
-from kvcue.serving.plan import ARMS, KV_BYTES_PER_TOKEN, MODEL, Plan, tokens
+from kvcue.serving.plan import ARMS, CACHE_MODEL, KV_BYTES_PER_TOKEN, MODEL, Plan, tokens
 from kvcue.serving.probes import Endpoints, probe
 
 
@@ -116,7 +116,7 @@ async def replay(trace, arm, frontend, target_cache, workers, prefixes, read_met
         # worker assignment or future prompt enters the decision.
         try:
             reply = await loop.run_in_executor(
-                speculative, target_cache.prefetch, MODEL, prefixes[group], ""
+                speculative, target_cache.prefetch, CACHE_MODEL, prefixes[group], ""
             )
         except RuntimeError as exc:
             reply = dict(status="error", error=type(exc).__name__)
@@ -125,9 +125,12 @@ async def replay(trace, arm, frontend, target_cache, workers, prefixes, read_met
         return dict(**row, **reply, finished_ms=done, duration_ms=done - start)
 
     hints = trace[arm] if arm in ("client", "server") else []
+    # One connection per outstanding request. Slow completions must not
+    # pace later arrivals in the default 160 + 132 request study. Threads
+    # start on demand and remain bounded for larger custom traces.
     with (
-        ThreadPoolExecutor(64) as foreground,
-        ThreadPoolExecutor(24) as background,
+        ThreadPoolExecutor(160) as foreground,
+        ThreadPoolExecutor(160) as background,
         ThreadPoolExecutor(plan.slots) as speculative,
     ):
         timer = asyncio.create_task(sample())

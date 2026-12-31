@@ -52,11 +52,26 @@ def test_check_validates_fastapi_token_schema(conn):
     conn.getresponse.return_value = response(200, doc)
     LMCache(URL).check()
     assert conn.request.call_args.args[:2] == ("GET", "/openapi.json")
+    with pytest.raises(LMCacheError, match="Incompatible"):
+        LMCache(URL, revision="v1").check()
+    fields["tags"] = {"type": "object"}
+    conn.getresponse.return_value = response(200, doc)
+    LMCache(URL, revision="v1").check()
     del fields["cache_salt"]
     for bad in (doc, {"paths": {}}, {"paths": []}):
         conn.getresponse.return_value = response(200, bad)
         with pytest.raises(LMCacheError, match="Incompatible"):
             LMCache(URL).check()
+
+
+def test_revision_is_a_separate_cache_key_component(conn):
+    conn.getresponse.return_value = response(202, {"status": "noop", "chunks": 0})
+    LMCache(URL, revision="abc").prefetch("model-x", [101], "A")
+    body = json.loads(conn.request.call_args.args[2])
+    assert body["tags"] == {"revision": "abc"}
+    assert body["cache_salt"] == "A"
+    with pytest.raises(LMCacheError, match="revision"):
+        LMCache(URL, revision=" ")
 
 
 @pytest.mark.parametrize("salt", ["", "tenant-b"])

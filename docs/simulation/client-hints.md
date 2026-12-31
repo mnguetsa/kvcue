@@ -1,10 +1,10 @@
 # Milestone 3 · Client hints and shared KV
 
-The [Python gateway](../src/kvcue/gateway/signals.py) accepts independent
+The [Python gateway](../../src/kvcue/gateway/signals.py) accepts independent
 client hints before demand. Two clients can use an approved common prefix.
 One client can also retrieve its own prefix on another worker when the
 original worker is busy. These are separate reasons to use shared storage.
-The [runbook](runbook.md#8-replay-client-hints) reproduces the experiments.
+The [runbook](shared-experiments.md#8-replay-client-hints) reproduces the experiments.
 
 **Measured in BLIS.** Early hints improved follow-up latency in both
 controlled cases. The eight-client workload showed higher p95 latency with
@@ -24,7 +24,7 @@ to its reported improvement.
 
 KVCue asks what happens when several clients send signals, the source
 and destination workers differ, and speculative work competes with demand.
-The current gateway limits reservations but cannot restrict warm-ups to
+The gateway in this experiment limits reservations but cannot restrict warm-ups to
 idle workers. This distinction matters under load. The later
 [direct transfer experiment](transfers.md) exercises a separate path
 that can decline a read before it consumes bandwidth.
@@ -43,7 +43,7 @@ have the same additional host and shared capacity.
 | C · local preparation | 35.064 ms | 35.064 ms | 514 / 257 |
 | B + hints · shared preparation | 37.064 ms | 37.064 ms | 2 / 1 |
 
-**Cross-client reuse.** In the [two-client trace](../configs/traces/multi-client.json),
+**Cross-client reuse.** In the [two-client trace](../../configs/traces/multi-client.json),
 alpha publishes prefix 3 on worker 0 and beta publishes prefix 8 on worker 1.
 Both groups are public. Alpha signals for 8 at 400 ms and beta for 3 at
 405 ms. The two warm-ups overlap. Each reads 16 blocks (40 MiB) published
@@ -52,7 +52,7 @@ by the other client on the other worker. Their completion times are
 256 prefix tokens locally. The on-demand control uses the same placements
 and reads the same 80 MiB after demand.
 
-**Private prefix, busy source.** The [backlog trace](../configs/traces/busy-worker.json)
+**Private prefix, busy source.** The [backlog trace](../../configs/traces/busy-worker.json)
 keeps every prefix private. A constructed burst of 24 short and long requests
 leaves worker 0 with 12 outstanding requests at 401 ms, four still waiting
 for their first scheduled batch. Worker 1 has none. It reads alpha's 40 MiB
@@ -72,7 +72,7 @@ tail-latency estimate.
 
 ## Sustained traffic
 
-The [generator](../src/kvcue/experiments/workload.py) assigns the original
+The [generator](../../src/kvcue/experiments/workload.py) assigns the original
 1,000 arrivals round-robin to eight clients. Groups 0–7 are public and
 8–15 private to each client. Each client signals only when a compatible
 prior request was already submitted at hint time. Publication may still

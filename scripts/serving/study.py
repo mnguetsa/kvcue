@@ -16,7 +16,7 @@ import runtime
 import stack
 
 from kvcue.experiments.paired import environment
-from kvcue.serving.plan import ARMS, CHUNK, MODEL, REVISION, SCENARIOS, Plan, schedule
+from kvcue.serving.plan import ARMS, CACHE_MODEL, CHUNK, MODEL, REVISION, SCENARIOS, Plan, schedule
 from kvcue.serving.report import read, summarize
 from kvcue.serving.run import execute, write
 
@@ -45,7 +45,8 @@ def run(root, plan, seeds, scenarios, plan_only):
         raise ValueError("use distinct nonnegative 63-bit seeds")
     if len(set(scenarios)) != len(scenarios):
         raise ValueError("choose each scenario once")
-    if (runtime.MODEL, runtime.REVISION, runtime.CHUNK) != (MODEL, REVISION, CHUNK):
+    pins = (runtime.MODEL, runtime.CACHE_MODEL, runtime.REVISION, runtime.CHUNK)
+    if pins != (MODEL, CACHE_MODEL, REVISION, CHUNK):
         raise ValueError("serving runtime differs from the study")
     root.mkdir(exist_ok=False, parents=True)
     order = []
@@ -67,6 +68,7 @@ def run(root, plan, seeds, scenarios, plan_only):
         image=stack.IMAGE,
         packages=runtime.VERSIONS,
         model=MODEL,
+        cache_model=CACHE_MODEL,
         revision=REVISION,
         settings=asdict(plan),
         seeds=seeds,

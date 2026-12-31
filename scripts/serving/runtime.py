@@ -16,9 +16,13 @@ REVISION = "c1899de289a04d12100db370d81485cdf75e47ca"
 WEIGHTS_SHA256 = "f47f71177f32bcd101b7573ec9171e6a57f4f4d31148d38e382306f42996874b"
 VERSIONS = {"ai-dynamo": "1.8.0", "vllm": "0.35.0", "lmcache": "0.5.8"}
 HUB = Path("/tmp/kvcue-hf/hub")
+# LMCache encodes the engine path, tags and chunk ID in one filename.
+# The full Hugging Face snapshot path exceeds tmpfs's 255-byte name limit.
+CACHE_MODEL = "/tmp/qwen3-0.6b"
 L2 = "/kvcue-l2"
 CHUNK = 256
 LIFETIME = 7200
+MODES = ("local", "private", "shared")
 FILES = (
     "config.json",
     "generation_config.json",
@@ -58,8 +62,8 @@ def prepare():
 
 def commands(mode):
     """Produce commands without importing GPU libraries on the host."""
-    if mode not in ("local", "shared"):
-        raise ValueError("Choose local or shared")
+    if mode not in MODES:
+        raise ValueError("Choose local, private or shared")
     common = ["--discovery-backend", "file"]
     servers = []
     workers = []
@@ -77,6 +81,8 @@ def commands(mode):
             "dynamo.vllm",
             *common,
             "--model",
+            CACHE_MODEL,
+            "--served-model-name",
             MODEL,
             "--revision",
             REVISION,
@@ -100,9 +106,8 @@ def commands(mode):
             "--kv-events-config",
             json.dumps(events),
         ]
-        if mode == "shared":
+        if mode in ("private", "shared"):
             port = 5555 + i
-            adapter = {"type": "fs", "base_path": L2, "shared": True}
             server = [
                 "lmcache",
                 "server",
@@ -121,9 +126,10 @@ def commands(mode):
                 "LRU",
                 "--chunk-size",
                 str(CHUNK),
-                "--l2-adapter",
-                json.dumps(adapter),
             ]
+            if mode == "shared":
+                adapter = {"type": "fs", "base_path": L2, "shared": True}
+                server.extend(["--l2-adapter", json.dumps(adapter)])
             servers.append((device, server))
             connector = {
                 "kv_connector": "LMCacheMPConnector",
@@ -158,6 +164,8 @@ def commands(mode):
 
 
 def serve(mode):
+    snapshot = HUB / ("models--" + MODEL.replace("/", "--")) / "snapshots" / REVISION
+    Path(CACHE_MODEL).symlink_to(snapshot, target_is_directory=True)
     servers, serving = commands(mode)
     processes = []
     os.environ.pop("PROMETHEUS_MULTIPROC_DIR", None)

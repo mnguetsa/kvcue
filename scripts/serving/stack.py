@@ -132,8 +132,9 @@ def launch(mode, image_id):
         "-e",
         "DO_NOT_TRACK=1",
     ]
-    if mode == "shared":
+    if mode in ("private", "shared"):
         ports.extend([8080, 8081])
+    if mode == "shared":
         args.extend(["--tmpfs", f"{runtime.L2}:rw,noexec,nosuid,nodev,size=8g,mode=1777"])
     for port in ports:
         args.extend(["--publish", f"127.0.0.1:{port}:{port}"])
@@ -180,7 +181,7 @@ def ready(mode):
             row.startswith(b"vllm:") and b'worker_id="' in row for row in metrics.splitlines()
         ):
             return False
-        if mode == "shared":
+        if mode in ("private", "shared"):
             status = json.loads(read(8080 + i, "status"))
             if status["chunk_size"] != runtime.CHUNK:
                 raise RuntimeError("LMCache negotiated a different chunk size")
@@ -189,10 +190,11 @@ def ready(mode):
             contexts = list(status["cache_context_meta"].values())
             if (
                 len(contexts) != 1
-                or contexts[0]["model_name"] != runtime.MODEL
+                or contexts[0]["model_name"] != runtime.CACHE_MODEL
                 or contexts[0]["world_size"] != 1
             ):
                 raise RuntimeError("Expected one TP1 Qwen3 registration per LMCache server")
+        if mode == "shared":
             paths = json.loads(read(8080 + i, "openapi.json"))["paths"]
             if "post" not in paths.get("/cache/prefetches", {}):
                 raise RuntimeError("LMCache prefetch API unavailable")
@@ -228,7 +230,7 @@ def main():
     choices = parser.add_subparsers(dest="action", required=True)
     for action in ("check", "prepare", "plan", "stop"):
         choices.add_parser(action)
-    choices.add_parser("start").add_argument("mode", choices=("local", "shared"))
+    choices.add_parser("start").add_argument("mode", choices=runtime.MODES)
     args = parser.parse_args()
     if args.action == "plan":
         print(
@@ -239,8 +241,7 @@ def main():
                     "model": runtime.MODEL,
                     "revision": runtime.REVISION,
                     "lifetime_s": runtime.LIFETIME,
-                    "local": runtime.commands("local"),
-                    "shared": runtime.commands("shared"),
+                    **{mode: runtime.commands(mode) for mode in runtime.MODES},
                 },
                 indent=2,
             )

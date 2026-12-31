@@ -15,6 +15,16 @@ ENGINE = (
     "vllm:num_requests_running",
 )
 MP = (
+    # The pinned OpenTelemetry Prometheus exporter adds the unit before
+    # "_total". Keep both spellings separate for unit-less exporters.
+    "lmcache_mp_l1_read_chunks_total",
+    "lmcache_mp_l1_write_chunks_total",
+    "lmcache_mp_l2_store_completed_objects_chunks_total",
+    "lmcache_mp_l2_prefetch_load_completed_chunks_total",
+    "lmcache_mp_l1_evicted_chunks_total",
+    "lmcache_mp_l2_evicted_objects_chunks_total",
+    "lmcache_mp_l2_prefetch_lookup_requests_total",
+    "lmcache_mp_l2_prefetch_load_submitted_objects_chunks_total",
     "lmcache_mp_l2_store_bytes_total",
     "lmcache_mp_l2_store_completed_objects_total",
     "lmcache_mp_l2_prefetch_load_completed_total",
@@ -45,7 +55,8 @@ def parse(body: str, *, engine: bool) -> tuple[str | None, dict]:
         if line.startswith("#") or not line:
             continue
         name = re.split(r"[\s{]", line, maxsplit=1)[0]
-        if engine and name.startswith("vllm:"):
+        # LMCache's vllm:lmcache_mp_* series have their own process identifiers.
+        if engine and name.startswith("vllm:") and not name.startswith("vllm:lmcache_mp_"):
             # Dynamo 1.8 attaches worker_id as bare hexadecimal to engine
             # metrics. The instance-pinning header takes a decimal ID.
             worker = re.search(r'(?:\{|,) *worker_id="([0-9a-fA-F]+)"', line)

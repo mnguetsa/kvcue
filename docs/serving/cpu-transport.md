@@ -7,7 +7,7 @@ transport preserved usable state for these inputs. It leaves open whether
 an early hint improves latency under real serving load.
 
 [Run it locally](runbook.md#14-validate-kv-on-cpu) or see the
-[LMCache and Dynamo experiment](serving.md).
+[LMCache and Dynamo experiment](shared-hardware.md).
 
 ## What the two workers do
 
@@ -30,9 +30,9 @@ an early hint improves latency under real serving load.
    changes in floating-point reduction order with different sequence
    shapes. Any failed comparison stops the run before publishing a report.
 
-The [envelope](../src/kvcue/validation/transport.py) binds the model,
+The [envelope](../../src/kvcue/validation/transport.py) binds the model,
 revision, FP32 dtype, scope, complete prefix IDs, dimensions and payload
-to a checksum. The [receiver](../src/kvcue/validation/cpu.py) checks all
+to a checksum. The [receiver](../../src/kvcue/validation/cpu.py) checks all
 tensor names, shapes and dtypes. A mismatched scope, truncated frame
 or changed payload fails closed. This trusted local test has no external
 clients or authentication. A checksum alone cannot authorize a user.

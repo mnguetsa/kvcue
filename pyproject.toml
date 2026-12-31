@@ -1,7 +1,7 @@
 [project]
 name = "kvcue"
 version = "0.1.0"
-description = "GPU-free experiments in KV cache reuse for distributed LLM serving"
+description = "KVCue: Client-Driven KV Cache Prefetching and Cache-Aware Routing for Distributed LLM Serving"
 requires-python = ">=3.11"
 
 [project.scripts]

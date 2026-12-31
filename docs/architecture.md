@@ -1,5 +1,23 @@
 # Architecture and simulator decision
 
+## Worker-local experiments
+
+The [worker-local experiments](serving/worker-local.md) isolated each worker’s cache. Dynamo uses placement metadata. Each worker owns
+its vLLM GPU cache and a separate LMCache host cache. Hints can prepare
+a known prefix before demand. An alternate worker either reuses its own
+copy or computes the missing prefix. The [experimental admission policy](../src/kvcue/serving/adaptive.py)
+uses queue observations, outstanding work and recent prefix completions
+to limit speculative warm-ups. The [A100 results](serving/private-hardware.md)
+support keeping that policy opt-in.
+
+The [final scheduling study](serving/intent-scheduling.md) separated
+worker selection from prefetch. The [gateway policy](../src/kvcue/serving/intent.py)
+could pick a worker at submission, tentatively select one when a hint
+arrived, or also dispatch a one-token warm-up. It rechecked the choice
+at submission and used Dynamo to target the selected worker. The Dynamo
+control let the router choose independently. Decisions 001–008 below
+document the earlier experiments for reproducibility.
+
 ## Decision 001 · BLIS for milestone 1
 
 Use [BLIS v0.26.3](https://github.com/inference-sim/inference-sim/tree/v0.26.3)
@@ -8,9 +26,9 @@ allocation and the embedded llm-d router. KVCue owns the trace, choice of
 scenario, validation and comparison. Python calls an isolated executable.
 
 The deciding test is whether replaying identical arrivals reproduces each
-request’s placement, timing and cache use. The [baseline](baseline.md) passes
+request’s placement, timing and cache use. The [baseline](simulation/baseline.md) passes
 this test on CPU. BLIS also models [shared secondary storage](https://github.com/inference-sim/inference-sim/blob/v0.26.3/cmd/engine_tier_storage.go).
-The [shared-cache experiment](shared-cache.md) tests its storage callbacks
+The [shared-cache experiment](simulation/shared-cache.md) tests its storage callbacks
 and capacity limits.
 
 [llm-d-inference-sim](https://github.com/llm-d/llm-d-inference-sim) serves
@@ -26,7 +44,7 @@ Python runner over an inherited socket. Python makes admission and eviction
 decisions before BLIS continues. BLIS advances virtual time and handles
 fallback, so subsequent scheduling and placement can respond to the transfer.
 The patch also charges the shared link for every tensor-parallel shard.
-See the [protocol](shared-cache.md) for the sizing checks and limitations.
+See the [protocol](simulation/shared-cache.md) for the sizing checks and limitations.
 
 ## Decision 003 · Multiple clients share selected prefixes across workers
 
@@ -49,7 +67,7 @@ flowchart LR
 
 The shared store decouples the **client** that produced a prefix from the
 client that can use it, and the **worker** that published it from the worker
-that serves the next request. The [experiments](client-hints.md) exercise
+that serves the next request. The [experiments](simulation/client-hints.md) exercise
 these dimensions separately. Two clients can share an approved system prefix.
 One client can also move a private prefix away from a busy worker.
 
@@ -73,7 +91,7 @@ worker still checks which blocks it can actually reuse.
 
 The same policy runs for warm-ups and demand. A worker can gain or lose KV
 or become busy in between, so a warm-up never binds a later request. The
-[routing study](routing.md) changes the policy independently of gateway
+[routing study](simulation/routing.md) changes the policy independently of gateway
 admission and storage. Its `load-queue` control keeps the prefix index enabled
 with zero weight. The original load-only configuration remains the default.
 
@@ -92,13 +110,13 @@ publishes cache events to the router. Demand arrives independently and
 performs its usual lookup. Only actual inference reaches the engine's
 request queue in direct mode.
 
-The [transfer study](transfers.md) compares this path with the original
+The [transfer study](simulation/transfers.md) compares this path with the original
 one-token warm-up and with hints disabled. All four arms can run on the
 same extended executable. The two older executables remain unchanged.
 
 ## Decision 006 · Decide before shared transfers start
 
-The [I/O study](policies.md) uses a separate `.tools/blis-policy` binary.
+The [I/O study](simulation/policies.md) uses a separate `.tools/blis-policy` binary.
 The [additional patch](../scripts/blis/policy.patch) supplies two
 callbacks on the existing private socket. Python makes the decisions.
 
@@ -121,7 +139,7 @@ for every dispatched copy, including expired transfers. The rate cap
 does not throttle demand reads or writes. All three mechanisms apply
 only when the study explicitly supplies an I/O policy.
 
-The optional [projected policy](policies.md#final-demand-decision)
+The optional [projected policy](simulation/policies.md#final-demand-decision)
 uses a private copy of BLIS link state to price the new read and staging
 step. BLIS also reports outstanding prompt tokens from other requests.
 Python credits possible overlap up to the estimated cost of one candidate
@@ -129,7 +147,7 @@ prefix. The original modes and their default study remain reproducible.
 
 ## Decision 007 · Separate CPU validation from serving
 
-The [CPU validation](hardware.md) spawns two isolated workers in sequence.
+The [CPU validation](serving/cpu-transport.md) spawns two isolated workers in sequence.
 They exchange serialized prefix KV through a local temporary directory.
 The receiver compares restored inference with full prefill from the same
 token IDs. Optional packages live in a separate environment so the BLIS
@@ -137,15 +155,24 @@ runner stays independent of PyTorch and model downloads.
 
 ## Decision 008 · Test the value of hints with fixed serving infrastructure
 
-The [live experiment](serving.md) puts hint admission in KVCue, demand
+The [live experiment](serving/shared-hardware.md) puts hint admission in KVCue, demand
 routing in NVIDIA Dynamo, inference in vLLM and tiered storage in LMCache.
 A completed host prefetch, a router match and an actual reduction in
 prompt computation are three separate observations. The driver fixes the
 target of advance reads, holds routing constant across arms and uses the
 same shared storage and budgets for the two predictors. Recreating the
-container between arms isolates cache state. The [launcher](serving-deploy.md)
+container between arms isolates cache state. The [launcher](serving/deployment.md)
 requires dedicated hardware. The test servers exercise HTTP contracts
 without providing hardware measurements.
+
+Three smaller experiments isolate failure modes before GPU deployment.
+[Mocker](serving/mocker.md) exercises the live frontend and router with independent
+simulated worker caches. [CPU validation](serving/cpu-cache.md) uses two successive
+vLLM engines and separate LMCache servers. A temporary shared filesystem
+is the only path between them. [DynoSim](serving/dynosim.md) replays the workload
+offline across accelerator models and replica counts. Both routing studies
+use local KV only. The physical experiment adds a shared L2 and asks whether
+advance reads help when workers can retrieve on demand.
 
 ## How to change the system
 
@@ -172,6 +199,8 @@ src/kvcue/
     policy_study.py      Pair write, prediction and demand controls
     policy_audit.py      Reconcile decisions with transfer and request logs
     policy_report.py     Compare traffic, latency and demand choices
+    local_load.py        Matched background pressure on two workers
+    load_report.py       Validate and summarize the load sweep
     paired.py            Measure linked reuse and plot per-seed latency changes
   adapters/
     blis.py              Translate trace formats and invoke the binary
@@ -186,7 +215,12 @@ src/kvcue/
     cpu.py               KV extraction, restoration and output comparison
     benchmark.py         Worker roles and timing boundaries
   serving/
+    adaptive.py          Admission under worker pressure
+    intent.py            Scheduling with optional hints and one-token warming
     plan.py              Matched demand, pressure and hint schedules
+    mocker.py            Live routing and local reuse observations
+    cpu_cache.py         CPU publication, retrieval and isolation checks
+    dynosim.py           Trace conversion and paired scaling comparisons
     probes.py            Placement, cache transfer and isolation checks
     dynamo.py            Streaming completions and route metadata
     lmcache.py           Asynchronous MP host prefetch and polling
@@ -194,7 +228,7 @@ src/kvcue/
     metrics.py           Per-worker engine and cache metrics
     report.py            Evidence checks and matched comparisons
 configs/serving/         Paired GPU workload settings
-scripts/serving/         Dedicated-host launcher and study orchestration
+scripts/serving/         CPU, simulation and GPU launchers and offline checks
 configs/blis/            Versioned scenario and routing configuration
 configs/diagnostics/     Sensitivity controls for the pinned simulator
 configs/traces/          Small controlled experiments
@@ -212,11 +246,3 @@ test. [FixedLatency](../tests/unit/test_experiments.py) is a minimal test double
 To retire a tool, remove its CLI wiring, adapter, config, setup and integration
 tests. Keep trace generation and metrics independent of external packages.
 A change in measurement semantics needs a new protocol version.
-
-## Hardware roadmap
-
-| Milestone | Where the change belongs | What to verify |
-| --- | --- | --- |
-| 5 · Experiments | Frozen in `experiments/` | Matched traces, resource budgets and uncertainty |
-| 6 · Tensor validation | CPU workers in `validation/` | Restored model output matches the reference within tolerance |
-| 7 · Serving | vLLM, Dynamo and LMCache driver in `serving/` | Measure incremental value of client hints under load on GPUs |

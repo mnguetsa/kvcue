@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from kvcue.serving.dynamo import Dynamo
 from kvcue.serving.lmcache import LMCache
 from kvcue.serving.metrics import changes, snapshot
-from kvcue.serving.plan import CHUNK, MODEL, tokens
+from kvcue.serving.plan import CACHE_MODEL, CHUNK, MODEL, REVISION, tokens
 
 
 @dataclass(frozen=True)
@@ -17,7 +17,9 @@ class Endpoints:
 
     def clients(self, shared):
         frontend = Dynamo(f"http://127.0.0.1:{self.frontend}")
-        caches = [LMCache(f"http://127.0.0.1:{p}") for p in self.caches] if shared else []
+        caches = []
+        if shared:
+            caches = [LMCache(f"http://127.0.0.1:{p}", revision=REVISION) for p in self.caches]
         return frontend, caches
 
     def metrics(self, shared):
@@ -47,7 +49,7 @@ def probe(endpoints, frontend, caches, seed, publish_ms):
     before = endpoints.metrics(bool(caches))
     warm = None
     if caches:
-        warm = caches[1].prefetch(MODEL, tokens(seed, "probe", 1, CHUNK), "")
+        warm = caches[1].prefetch(CACHE_MODEL, tokens(seed, "probe", 1, CHUNK), "")
         if warm["status"] != "completed" or warm["found_keys"] < 1:
             raise RuntimeError("no L2 object reached target L1 in the isolated public probe")
     resumed = serve(target, 1, 2)

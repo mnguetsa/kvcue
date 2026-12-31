@@ -39,7 +39,7 @@ def _count(reply: dict, key: str) -> int:
 class LMCache:
     """Target one MP server directly. Use an isolated, trusted experiment endpoint."""
 
-    def __init__(self, url: str, timeout: float = 5.0):
+    def __init__(self, url: str, timeout: float = 5.0, *, revision: str | None = None):
         try:
             target = urlsplit(url)
             self._host = target.hostname
@@ -58,6 +58,9 @@ class LMCache:
             raise LMCacheError("Use a loopback HTTP LMCache server or a local port forward")
         if type(timeout) not in (int, float) or not 0 < timeout <= TIMEOUT_MAX:
             raise LMCacheError("Invalid LMCache timeout")
+        if revision is not None and (not isinstance(revision, str) or not revision.strip()):
+            raise LMCacheError("Invalid model revision")
+        self._revision = revision
         if self._host == "localhost":
             self._host = "127.0.0.1"
         self._timeout = timeout
@@ -117,6 +120,7 @@ class LMCache:
                 and fields["world_size"]["type"] == "integer"
                 and fields["token_ids"]["type"] == "array"
                 and fields["token_ids"]["items"]["type"] == "integer"
+                and (self._revision is None or "tags" in fields)
             ):
                 return
         except (KeyError, TypeError, AttributeError):
@@ -124,7 +128,7 @@ class LMCache:
         raise LMCacheError("Incompatible LMCache MP prefetch API")
 
     def prefetch(self, model: str, tokens: list[int], scope: str) -> dict:
-        """Warm complete chunks. The empty salt selects untagged public data."""
+        """Warm complete chunks with the same cache identity as the engine."""
         deadline = time.monotonic() + self._timeout
         if (
             not isinstance(model, str)
@@ -136,6 +140,9 @@ class LMCache:
         ):
             raise LMCacheError("Invalid LMCache prefetch input")
         body = {"model_name": model, "world_size": 1, "token_ids": tokens, "cache_salt": scope}
+        # LMCacheMPConnector automatically tags vLLM requests with the model revision.
+        if self._revision is not None:
+            body["tags"] = {"revision": self._revision}
         reply = self._request(deadline, _PATH, body)
         chunks = _count(reply, "chunks")
         if reply.get("status") == "noop" and chunks == 0 and "request_id" not in reply:
