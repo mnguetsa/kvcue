@@ -61,10 +61,17 @@ curl -fsS http://127.0.0.1:8787/healthz
 curl -fsS http://127.0.0.1:8787/readyz
 ```
 
-Both should return `ok`. A `503` from `/readyz` means KVCue could not
+Both should return `ok`. The image health check follows the internal
+`serve --port` on IPv4 loopback. Keep the image entrypoint and change
+the host side of `-p` when only the external port needs to change.
+A `503` from `/readyz` means KVCue could not
 confirm readiness. Check the worker URL, TLS, credentials and timeout.
 In `off` mode readiness skips the worker probes. Keep both unauthenticated
 endpoints on the private network.
+
+When using the metrics heuristic, also run
+`docker exec kvcue kvcue check --config /etc/kvcue/config.toml --cache-metrics`
+in shadow or smart mode. See [how to verify turnover metrics](automatic-residency.md#check-the-metrics).
 
 ## Kubernetes
 

@@ -30,6 +30,7 @@ also includes a live vLLM check.
 
 - `make check` checks formatting and lint with Ruff, then runs pytest.
 - `make smoke` starts the service and a test worker on loopback and exercises the installed package.
+- The [live system suite](verification.md#full-system-test) tests an installed wheel with two dedicated vLLM workers and a Chromium client. It deliberately fills the staging caches.
 - `make build` creates a wheel and source distribution in `dist/`. Benchmarks and model dependencies stay outside the package.
 - `make trace` downloads trace data and runs the [benchmark study](benchmarking.md). It is separate from the offline tests.
 

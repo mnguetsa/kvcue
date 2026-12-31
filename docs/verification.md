@@ -2,11 +2,12 @@
 
 Before enabling smart mode, check that a follow-up reuses the prepared
 prefix on the same worker and that a second tenant gets zero cached tokens.
-The [CLI health check](cli.md#check) only checks worker reachability.
+Plain [`kvcue check`](cli.md#check) verifies worker reachability. Add
+`--cache-metrics` to validate the signals used by the eviction heuristic.
 
 Run the examples from the root of a [repository checkout](installation.md#install-from-a-checkout)
-with KVCue installed. Both scripts create their own Python controller.
-They run independently of `kvcue serve` and `kvcue.toml`.
+with KVCue installed. The single-worker and CPU examples create their own
+Python controllers. For release testing, use the [full system test](#full-system-test).
 
 ## Prepare one staging worker
 
@@ -73,3 +74,89 @@ Logits agree within tolerance. The next token matches.
 
 This compares a cached forward pass with full recomputation using a local
 test backend. Use the staging probe above to check vLLM itself.
+
+## Full system test
+
+!!! warning "Use two dedicated staging GPUs"
+    The suite intentionally fills both KV caches, evicts histories, runs
+    concurrent requests and triggers errors. Keep production traffic off
+    these workers. Use synthetic data and throwaway credentials.
+
+The [suite runner](https://github.com/mnguetsa/kvcue/blob/main/tools/live_system.py)
+starts temporary KVCue services on loopback. It uses the installed package,
+two authenticated vLLM workers and a real Chromium session. Set aside at
+least a few minutes after the model has loaded. One check waits for a
+full minute to test the default observation window and rate limit.
+
+### Start two workers
+
+Use one Linux host, two free GPUs and a vLLM environment. These commands
+match the tested model and cache size. Run them in Bash, from a private
+shell with the same user for all processes. Keep the worker key and event
+directory private. Do not enable shell tracing.
+
+```sh
+umask 077
+export LIVE_IPC_DIR="$(mktemp -d)"
+export LIVE_WORKER_PORT=8000
+export VLLM_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+workers=()
+for i in 0 1; do
+  events=$(printf '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"ipc://%s/w%d.sock","topic":"kv"}' "$LIVE_IPC_DIR" "$i")
+  CUDA_VISIBLE_DEVICES="$i" vllm serve Qwen/Qwen3-0.6B \
+    --host 127.0.0.1 --port "$((LIVE_WORKER_PORT+i))" \
+    --served-model-name Qwen/Qwen3-0.6B --enable-prefix-caching \
+    --block-size 16 --enable-prompt-tokens-details --max-model-len 33024 \
+    --max-num-seqs 16 --kv-cache-memory-bytes 5368709120 \
+    --kv-events-config "$events" --disable-uvicorn-access-log \
+    >"$LIVE_IPC_DIR/worker-$i.log" 2>&1 &
+  workers+=("$!")
+done
+```
+
+Wait for both workers to finish loading. Confirm each `/health` endpoint
+returns HTTP 200 and each unauthenticated `/v1/models` request returns
+401. If either check fails, inspect the private startup logs.
+
+### Test the wheel
+
+From the repository root in the same shell, use a separate virtual
+environment for the client. Supply a freshly built wheel from
+`make build`. Chromium needs its Linux system libraries installed.
+
+```sh
+python -m venv .tools/live-client
+client=.tools/live-client/bin/python
+"$client" -m pip install 'dist/kvcue-0.2.0rc2-py3-none-any.whl[server]' playwright
+"$client" -m playwright install chromium
+"$client" tools/live_system.py --staging
+```
+
+The command prints the private `runs/live-…` directory and returns a
+nonzero status if any probe fails. Each report covers a separate path.
+
+| Report | What to verify |
+| --- | --- |
+| `live_sdk.json` | All four modes, admission thresholds, learned timing, quotas, expiry, cancellation and tenant isolation |
+| `live_service.json` | CLI, authenticated HTTP routes, all final decisions, logging, Prometheus, restart and injected unavailable or stalled workers |
+| `live_chat.json` | The [browser recipe](recipes.md), a test app backend, resume, typing, cancellation, draft privacy and successful Send during a hint outage |
+| `live_stream.json` | Four paired trials after eviction with a concurrent stream, measured cache hits and time to first visible text |
+| `live_cache.json` | Two real event feeds, partial eviction, placement, pinned and busy workers |
+| `live_fallback.json` | Quiet versus busy cache history, missing socket, wrong topic, stale or full index, custom thresholds and quota recovery |
+
+Inspect the final counters and vLLM's measured cache hits. A successful
+admission alone proves neither reuse nor a latency benefit. The streaming
+test asserts token reuse. Measure latency on [representative traffic](benchmarking.md)
+before expanding a deployment. Test the actual [container or Kubernetes
+deployment](deployment.md) separately.
+
+When finished, stop the two workers started above, even if a probe failed.
+
+```sh
+kill -TERM "${workers[@]}"
+wait
+unset VLLM_API_KEY
+```
+
+Remove the private temporary directory after reviewing the logs. Shut down
+any rented host through its provider when the work is complete.

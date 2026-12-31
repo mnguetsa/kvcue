@@ -70,8 +70,21 @@ every configured worker, then exits. Expect `Ready in shadow mode` with
 the template. In `off` mode, KVCue validates the configuration but skips
 worker health checks.
 
-A successful check covers worker reachability. To verify the cache
-signals available in your deployment, run `kvcue serve`,
+To check the [default residency heuristic](automatic-residency.md#default-heuristic)
+before rollout, also run this command in an enabled mode.
+
+```sh
+kvcue check --config staging.toml --cache-metrics
+```
+
+The extra check reads `/metrics` on each worker without generating tokens.
+It requires a usable capacity and prefill counter for the configured model
+and engine, with a matching block size. It exits with status 2 on failure.
+If the worker reports a local model path, set vLLM's `--served-model-name`
+to the same name as `model` in KVCue and restart vLLM. Plain `check` and
+`/readyz` still work with deployments that omit the optional metrics.
+
+To verify KV event delivery, run `kvcue serve`,
 [send a hint](api.md#send-a-typing-hint) without
 `cached_tokens` and inspect [tenant counters](monitoring.md#tenant-counters).
 Verify worker metrics, model selection and [actual prefix reuse](verification.md)

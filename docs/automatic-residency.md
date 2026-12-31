@@ -80,6 +80,12 @@ The heuristic supplies no measured hit count or worker recommendation.
 
 ### Check the metrics
 
+Run `kvcue check --cache-metrics --config kvcue.toml` in shadow or smart mode.
+The [CLI check](cli.md#check) verifies that KVCue can read a usable sample
+from each worker. A worker can pass its health check and still report an
+unexpected `model_name`, for example a local model path. Set
+`--served-model-name` on vLLM to the same value as KVCue's `model`.
+
 For a local staging worker, inspect these lines privately.
 
 ```sh
