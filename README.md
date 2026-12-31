@@ -1,13 +1,28 @@
-# KVCue
+<h1 align="center">KVCue</h1>
 
-**Selective KV Cache Prefetching for Long-Context LLM Conversations**
+<p align="center">
+  <strong>Selective KV Cache Prefetching for Long-Context LLM Conversations</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/mnguetsa/kvcue/actions/workflows/test.yml"><img src="https://github.com/mnguetsa/kvcue/actions/workflows/test.yml/badge.svg?branch=main" alt="Test and package on main"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/version-0.2.0rc2-6f42c1" alt="Version 0.2.0rc2"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&amp;logoColor=white" alt="Python 3.11 or newer"></a>
+  <a href="#admission-settings"><img src="https://img.shields.io/badge/default-shadow%20mode-0f766e" alt="Shadow mode by default"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#results">Results</a> ·
+  <a href="#inference-architecture">Architecture</a> ·
+  <a href="#deployment">Deployment</a>
+</p>
 
 KVCue uses a typing or resume event to prepare a conversation’s history on an
 idle vLLM worker. The application sends a handle for a previously submitted
 prompt. The draft stays on the client. When the user presses Send, inference
 proceeds through the application’s existing route, even if KVCue is down.
-
-**0.2.0rc2 · Python 3.11+ · Shadow mode by default**
 
 In a replay of Alibaba Qwen conversations, selective prefetching reduced
 mean time to first token by **11.0%** across 1,419 long-history follow-ups
@@ -15,12 +30,15 @@ and by **21.0%** for the subset with fully evicted histories.
 In six controlled A100 comparisons, preparing an evicted 7,680-token history
 saved **115 ms** on average. [See the conditions and limits](#results).
 
-## Contents
+<details>
+<summary>Contents</summary>
 
 [Install](#install) · [Quickstart](#quickstart) · [Results](#results) ·
 [Architecture](#inference-architecture) · [Python SDK](#python-sdk) · [Admission settings](#admission-settings) ·
 [HTTP service](#http-service) · [Logs and metrics](#logs-and-metrics) · [Deployment](#deployment) ·
 [Kubernetes](#kubernetes) · [Verification](#verification) · [Development](#development)
+
+</details>
 
 ## Install
 
