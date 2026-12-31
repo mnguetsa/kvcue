@@ -109,6 +109,10 @@ the fallback](configuration.md#automatic-cache-estimates).
 
 ## Enable KV events
 
+For a first run, follow [quickstart option B](quickstart.md#option-b-kv-events).
+It creates a temporary socket directory without administrator access.
+The instructions here use a stable path for an existing deployment.
+
 KV events are optional notifications that vLLM has stored, removed or
 cleared cache blocks. KVCue matches consecutive blocks from the beginning
 of the registered prompt, under the tenant's cache salt. Matching stops
@@ -139,9 +143,11 @@ vllm serve Qwen/Qwen3-0.6B --host 127.0.0.1 --port 8000 \
   --kv-events-config '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"ipc:///run/kvcue/worker-a.sock","topic":"kv"}'
 ```
 
-The endpoint is a private local ZeroMQ socket. The topic is the name used
-to select messages on that socket. Set it explicitly on both sides.
-[vLLM defaults to an empty topic](https://docs.vllm.ai/en/stable/api/vllm/config/kv_events/).
+ZeroMQ is the messaging library that carries events directly from vLLM to
+KVCue. You do not need a separate messaging server. The endpoint identifies
+the private socket. The topic selects messages on that socket. Set it
+explicitly on both sides.
+[vLLM 0.36 defaults to an empty topic](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/config/kv_events.py#L43).
 KVCue defaults to `"kv"`. If vLLM already uses an empty topic, set
 `kv_events_topic = ""` in KVCue.
 
@@ -153,9 +159,10 @@ or sliding-window caches.
 
 ### 2. Connect KVCue
 
-If you ran `kvcue init`, add the two `kv_events_` keys below to the
-existing worker table. Alternatively save this complete example as
-`kvcue-events.toml`. Use a distinct socket and direct URL per worker.
+Save this example as `kvcue-events.toml`. If you prefer your existing
+`kvcue.toml`, copy just the two `kv_events_` keys into its worker table
+and use `--config kvcue.toml` in both commands below. Give each worker
+its own socket and direct URL.
 
 ```toml
 [settings]
@@ -182,16 +189,24 @@ Start KVCue before sending traffic so it can observe new blocks.
 ```sh
 export KVCUE_APP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 kvcue check --config kvcue-events.toml
-kvcue serve --config kvcue-events.toml
+kvcue serve --config kvcue-events.toml &
+KVCUE_PID=$!
 ```
+
+Keep this shell open for the check below. Stop the test service with
+`kill "$KVCUE_PID"` when finished.
 
 For an embedded application, use the [Python SDK](sdk.md#optional-vllm-events)
 instead of launching the HTTP service.
 
 ### 3. Verify that events arrive
 
-`kvcue check` and `/readyz` verify worker reachability. To test event
-delivery through the **HTTP service**, use the [authenticated API](api.md).
+`kvcue check` and `/readyz` verify worker reachability. With the local
+worker above, run the [quickstart socket check](quickstart.md#verify-kv-events)
+in the service shell. Expect `PASS worker_a 4096 cached tokens` for
+this configuration. The generated template uses the name `default`.
+
+To check your application instead, use the [authenticated API](api.md).
 
 1. Register the exact prompt token IDs with `POST /v1/prefixes`. Keep the
    returned `handle` and `cache_salt` on the server. Pass the same salt to
@@ -243,5 +258,7 @@ both `kv_events_` keys from each worker and restart KVCue. Remove any
 `[residency]` limits too. To stop publishing events, restart vLLM without
 `--kv-events-config`.
 
-The [published benchmarks](benchmarking.md) predate the heuristic and
-event-based selection. Validate the settings against your own traffic.
+The [GPU streaming tests](benchmarking.md#a100-streaming-tests) used
+KV events on a fixed worker. They did not measure the latency impact
+of the fallback heuristic or automatic worker selection. Validate those
+features against your own traffic.

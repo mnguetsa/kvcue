@@ -39,6 +39,25 @@ curl -i http://127.0.0.1:8787/readyz
 For malformed requests, compare the body and headers with the
 [HTTP example](api.md#try-a-shadow-hint).
 
+## The worker is ready but KV events are missing { #kv-event-delivery }
+
+`Ready in shadow mode` confirms the worker answered over HTTP. The
+[socket check](quickstart.md#verify-kv-events) also requires a fresh
+cache update. Use an idle staging worker and check the following.
+
+| What you see | What to check |
+| --- | --- |
+| No socket file | Start vLLM with `--kv-events-config`. Verify the absolute path and directory permissions. If using containers, [share the private directory](multi-worker.md#separate-machines-or-containers). |
+| `queued` followed by `unknown_residency` | Match the endpoint and topic exactly. Set `kv` on both sides. Restart KVCue after editing the TOML file, then rerun the full check with a fresh history. |
+| `busy` or no placement | Check the worker’s running and waiting requests. KVCue can read events and still decline a busy worker. |
+| Zero or partial match | Use the returned `cache_salt` and the exact token IDs from the first inference. Check block size, eviction and [index limits](configuration.md#automatic-cache-estimates). |
+| `resident_or_short` and a full match | The socket worked. The worker already has the history, so KVCue skipped the warm-up. |
+
+For ongoing traffic, check [tenant counters](monitoring.md#tenant-counters).
+`residency_estimates` counts usable event estimates, including zero.
+`heuristic_evictions` counts likely misses inferred from HTTP metrics.
+An explicit `cached_tokens` value bypasses both checks.
+
 ## A hint produces no warm-up
 
 Check the [final decision](monitoring.md#interpret-a-decision) after

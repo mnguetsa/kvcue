@@ -84,9 +84,10 @@ If the worker reports a local model path, set vLLM's `--served-model-name`
 to the same name as `model` in KVCue and restart vLLM. Plain `check` and
 `/readyz` still work with deployments that omit the optional metrics.
 
-To verify KV event delivery, run `kvcue serve`,
-[send a hint](api.md#send-a-typing-hint) without
-`cached_tokens` and inspect [tenant counters](monitoring.md#tenant-counters).
+Neither form of `check` verifies KV event delivery. Start `kvcue serve`
+and run the [quickstart socket check](quickstart.md#verify-kv-events).
+It sends one real inference request and checks the resulting cached prefix.
+For a live application, inspect [tenant counters](monitoring.md#tenant-counters).
 Verify worker metrics, model selection and [actual prefix reuse](verification.md)
 before [enabling warm-ups](deployment.md).
 
