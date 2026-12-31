@@ -32,16 +32,18 @@ Use KVCue as a Python SDK or a private HTTP service.
 
 ## How it works
 
-After each reply, your app shares the chat history with KVCue. When you
-reopen the chat or start typing, the app sends a hint estimating how much
-of that history the server can still reuse.
+After each reply, your **app backend** shares the chat history with KVCue.
+When you reopen the chat or start typing, your browser notifies the backend.
+The backend sends KVCue a hint with an estimate of how much of the chat
+history vLLM can still reuse.
 
-If the server has to process much of the chat again, smart mode can
+If vLLM has to process much of the chat again, smart mode can
 [start that work while you type](https://mnguetsa.github.io/kvcue/architecture/#how-a-worker-gets-warm).
-The server must be idle and have enough time to finish. By default, KVCue
-skips preparation if the app can’t provide an estimate.
+The vLLM worker must be idle and have enough time to finish. By default,
+KVCue skips preparation if the backend can’t provide an estimate.
 
-When you press **Send**, your app sends the message without waiting for KVCue.
+When you press **Send**, the backend forwards your message to vLLM without
+waiting for KVCue.
 
 <p align="center">
   <a href="https://mnguetsa.github.io/kvcue/architecture/"><img src="docs/assets/architecture.svg" width="540" alt="KVCue warms worker A for this chat. The router sends the follow-up to A and other chats to worker B."></a>
