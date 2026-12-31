@@ -8,3 +8,4 @@
 !src/kvcue/*.py
 !src/kvcue/py.typed
 !src/kvcue/default.toml
+!tools/container_health.py

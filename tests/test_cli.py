@@ -4,10 +4,12 @@ import asyncio
 import json
 import sys
 import tomllib
+from unittest.mock import AsyncMock
 
 import pytest
 
 from kvcue import cli
+from kvcue.vllm import CacheSample
 
 
 def invoke(monkeypatch, *args):
@@ -63,6 +65,54 @@ def test_reject_duplicate_secrets(tmp_path, monkeypatch):
         monkeypatch.setenv(name, "placeholder-" * 3)
     with pytest.raises(ValueError, match="distinct"):
         cli.load_service(config)
+
+
+@pytest.mark.parametrize(
+    ("sample", "error"),
+    [
+        (CacheSample(65536, 16, 0, "0"), None),
+        (CacheSample(65536, 32, 0, "0"), "block_size mismatch"),
+        (None, "model_name"),
+        (RuntimeError("private details"), "cannot read /metrics"),
+    ],
+)
+def test_cache_metrics_probe(tmp_path, monkeypatch, capsys, sample, error):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("KVCUE_APP_TOKEN", "a" * 32)
+    invoke(monkeypatch, "init")
+    config = tmp_path / "kvcue.toml"
+    config.write_text(
+        config.read_text() + '\n[workers.second]\nbase_url="https://worker.test"\nmodel="other"'
+    )
+    monkeypatch.setattr(cli.VLLMBackend, "healthy", AsyncMock(return_value=True))
+    read = AsyncMock(side_effect=[CacheSample(65536, 16, 0, "0"), sample])
+    monkeypatch.setattr(cli.VLLMBackend, "cache_sample", read)
+    invoke(monkeypatch, "check")
+    read.assert_not_awaited()
+    if error:
+        with pytest.raises(SystemExit) as exc:
+            invoke(monkeypatch, "check", "--cache-metrics")
+        assert exc.value.code == 2
+        err = capsys.readouterr().err
+        assert "second" in err and error in err and "private details" not in err
+    else:
+        invoke(monkeypatch, "check", "--cache-metrics")
+        assert "Cache metrics available" in capsys.readouterr().out
+    assert read.await_count == 2
+
+
+def test_no_cache_metrics_in_off_mode(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("KVCUE_APP_TOKEN", "a" * 32)
+    invoke(monkeypatch, "init")
+    config = tmp_path / "kvcue.toml"
+    config.write_text(config.read_text().replace('mode = "shadow"', 'mode = "off"'))
+    read = AsyncMock()
+    monkeypatch.setattr(cli.VLLMBackend, "_read", read)
+    with pytest.raises(SystemExit):
+        invoke(monkeypatch, "check", "--cache-metrics")
+    assert "requires an enabled mode" in capsys.readouterr().err
+    read.assert_not_awaited()
 
 
 @pytest.mark.parametrize(

@@ -153,10 +153,26 @@ def load_service(path: Path):
     return cue, create_app(cue, auth, metrics_token=metrics_token)
 
 
-async def check(cue):
+async def check(cue, *, cache_metrics=False):
     async with cue:
+        if cache_metrics and cue.settings.mode == "off":
+            raise ValueError("cache metrics check requires an enabled mode")
         if not await cue.healthy():
             raise ValueError("backend unavailable")
+        if cache_metrics:
+            for name, backend in cue._backends.items():
+                try:
+                    sample = await backend.cache_sample()
+                except RuntimeError:
+                    raise ValueError(f"worker {name}: cannot read /metrics") from None
+                if sample is None:
+                    raise ValueError(
+                        f"worker {name}: no usable cache metrics, check model_name against "
+                        "--served-model-name, prefix caching and single-engine prefill counters"
+                    )
+                if sample.block_size != cue.settings.block_size:
+                    raise ValueError(f"worker {name}: cache block_size mismatch")
+            print("Cache metrics available on all workers")
         print(f"Ready in {cue.settings.mode} mode")
 
 
@@ -171,6 +187,9 @@ def main():
     smoke.add_argument("--mode", choices=("off", "shadow", "smart", "active"), default="smart")
     init = commands.add_parser("init", help="write a new shadow-mode configuration")
     verify = commands.add_parser("check", help="validate service settings and backend health")
+    verify.add_argument(
+        "--cache-metrics", action="store_true", help="also require usable vLLM turnover metrics"
+    )
     serve = commands.add_parser("serve", help="run the trusted application API")
     for action in (init, verify, serve):
         action.add_argument("--config", type=Path, default=Path("kvcue.toml"))
@@ -194,7 +213,7 @@ def main():
             return
         cue, app = load_service(args.config)
         if args.command == "check":
-            asyncio.run(check(cue))
+            asyncio.run(check(cue, cache_metrics=args.cache_metrics))
             return
         import uvicorn
 
