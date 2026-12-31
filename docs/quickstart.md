@@ -10,8 +10,6 @@ requesting a warm-up.
 | A. HTTP metrics | Whether the worker has likely evicted a conversation | You want the simplest setup. No socket is needed. |
 | B. KV events | How much of the conversation the worker still has in its GPU cache | You want per-conversation estimates or the event setup used in the [GPU streaming tests](benchmarking.md#a100-streaming-tests). |
 
-[Connect a worker](#2-connect-one-worker) or [verify an existing socket](#verify-kv-events).
-
 ## 1. Compare smart and shadow modes
 
 ```sh
@@ -68,6 +66,9 @@ when it stores or removes cache blocks. KVCue listens on a private
 local socket. The `server` extra includes the listener dependencies.
 You need no separate message server. Your app still sends hints over HTTP.
 
+These updates help KVCue skip work when the chat is already cached and
+recommend the idle worker that can reuse the most of the conversation.
+
 In **Terminal 1**, create a private directory and print the two lines
 that KVCue needs. The socket carries token IDs and tenant cache salts.
 Keep the directory private and the event stream off public ports.
@@ -108,114 +109,42 @@ export KVCUE_APP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe
 kvcue check
 ```
 
-Expect `Ready in shadow mode`. This confirms worker reachability.
-For option A, `kvcue check --cache-metrics` also checks the HTTP metrics.
-For option B, verify actual event delivery in [step 4B](#verify-kv-events).
+When you see `Ready in shadow mode`, KVCue can reach your worker.
+Start the service in the same terminal.
 
 ```sh
 kvcue serve &
 KVCUE_PID=$!
 ```
 
-Wait for startup on `127.0.0.1:8787`. Run **only the check for your setup**.
+Wait for startup on `127.0.0.1:8787`.
 
 ## 4. Register a history and send a hint
 
-### 4A. Check the default heuristic { #verify-http-metrics }
-
-This example registers a fresh history and sends a typing hint. A second
-hint simulates a known miss to exercise the load check immediately.
-
-```sh
-python - <<'PY'
-import os
-import httpx
-
-headers = {"Authorization": "Bearer " + os.environ["KVCUE_APP_TOKEN"]}
-with httpx.Client(base_url="http://127.0.0.1:8787", headers=headers, trust_env=False) as api:
-    history = {"token_ids": list(range(7680))}
-    prefix = api.post("/v1/prefixes", json=history).raise_for_status().json()
-    hint = {"handle": prefix["handle"], "event": "typing"}
-    print(api.post("/v1/hints", json=hint).raise_for_status().json())
-    # Diagnostic only. In an app, use zero exclusively for a known miss.
-    simulated_miss = {**hint, "cached_tokens": 0}
-    print(api.post("/v1/hints", json=simulated_miss).raise_for_status().json())
-PY
-```
-
-With the default configuration the first hint returns `unknown_residency`.
-The registration is too recent to infer eviction. The second returns
-`queued` and schedules a load check. On an idle worker, the service
-terminal should show these decisions.
-
-```text
-INFO mode=shadow event=typing tokens=7680 decision=unknown_residency
-INFO mode=shadow event=typing tokens=7680 decision=would_warm
-```
-
-The heuristic normally needs at least 60 seconds and enough newly
-computed tokens to fill the worker's GPU cache once. The explicit
-`cached_tokens` value on the second hint bypasses automatic detection.
-Continue to [step 5](#5-stop-or-proceed-to-staging).
-
-### 4B. Verify the event socket { #verify-kv-events }
-
-Run this block in **Terminal 2** after [starting KVCue](#3-start-the-service-in-shadow-mode).
-It sends **one real inference request** to vLLM with a new 4,096-token
-history and one extra token. It then asks KVCue how much of that history
-is cached. The hint contains only the handle and `typing`.
+Use the same example for either setup. It registers a sample chat and
+sends a typing hint. To see what KVCue would do if the whole history
+were missing, this example sets `cached_tokens` to zero.
 
 ```sh
 python - <<'PY'
 import os
-import secrets
-import time
 import httpx
 
 auth = {"Authorization": "Bearer " + os.environ["KVCUE_APP_TOKEN"]}
-ids = [1000 + secrets.randbelow(30000) for _ in range(4096)]
 with httpx.Client(base_url="http://127.0.0.1:8787", headers=auth, trust_env=False) as api:
-    api.get("/readyz").raise_for_status()
-    time.sleep(0.5)  # Give the subscriber time to connect.
-    prefix = api.post("/v1/prefixes", json={"token_ids": ids}).raise_for_status().json()
-    ref = {"handle": prefix["handle"]}
-    try:
-        prompt = {"model": "Qwen/Qwen3-0.6B", "prompt": ids + [1], "max_tokens": 1,
-                  "cache_salt": prefix["cache_salt"], "add_special_tokens": False}
-        httpx.post("http://127.0.0.1:8000/v1/completions", json=prompt,
-                   timeout=60, trust_env=False).raise_for_status()
-        time.sleep(0.25)  # Allow the worker to publish the new blocks.
-        hint = api.post("/v1/hints", json={**ref, "event": "typing"}).raise_for_status()
-        if hint.json()["decision"] != "queued":
-            raise SystemExit(hint.json()["decision"])
-        end = time.monotonic() + 3
-        while time.monotonic() < end:
-            r = api.post("/v1/placement", json=ref).raise_for_status()
-            if r.status_code == 200 and r.json()["cached_tokens"] == len(ids):
-                print("PASS", r.json()["worker"], len(ids), "cached tokens")
-                break
-            time.sleep(0.1)
-        else:
-            raise SystemExit("No full match. Check the socket, topic and worker load.")
-    finally:
-        api.post("/v1/forget", json=ref).raise_for_status()
+    history = {"token_ids": list(range(7680))}
+    prefix = api.post("/v1/prefixes", json=history).raise_for_status().json()
+    hint = {"handle": prefix["handle"], "event": "typing", "cached_tokens": 0}
+    print(api.post("/v1/hints", json=hint).raise_for_status().json())
 PY
 ```
 
-With the generated worker name, look for this line in Terminal 2.
+Look for `queued` in the response and `would_warm` in the service log
+if the worker is idle. In shadow mode, KVCue leaves the cache unchanged.
 
-```text
-PASS default 4096 cached tokens
-```
-
-Only KV events can produce this [placement](api.md#read-a-worker-recommendation).
-A `resident_or_short` log is expected because the history is already
-cached. `queued` alone means KVCue scheduled a check.
-
-If you see `No full match`, compare the socket path and topic on both
-sides, check that the worker is idle, then rerun the **whole block**.
-A new prompt creates fresh events. See [socket troubleshooting](troubleshooting.md#kv-event-delivery)
-and [what happens when events stop](automatic-residency.md#if-events-stop).
+In your app, [send just the handle and event](api.md#send-a-typing-hint)
+so KVCue can estimate what is still cached. The example above skips that
+estimate. Only set `cached_tokens` to zero for a known miss.
 
 ## 5. Stop or proceed to staging
 

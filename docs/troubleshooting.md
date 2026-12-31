@@ -42,7 +42,7 @@ For malformed requests, compare the body and headers with the
 ## The worker is ready but KV events are missing { #kv-event-delivery }
 
 `Ready in shadow mode` confirms the worker answered over HTTP. The
-[socket check](quickstart.md#verify-kv-events) also requires a fresh
+[socket check](verification.md#verify-kv-events) also requires a fresh
 cache update. Use an idle staging worker and check the following.
 
 | What you see | What to check |

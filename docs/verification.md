@@ -5,9 +5,10 @@ prefix on the same worker and that a second tenant gets zero cached tokens.
 Plain [`kvcue check`](cli.md#check) verifies worker reachability. Add
 `--cache-metrics` to validate the signals used by the eviction heuristic.
 
-Run the examples from the root of a [repository checkout](installation.md#install-from-a-checkout)
-with KVCue installed. The single-worker and CPU examples create their own
-Python controllers. For release testing, use the [full system test](#full-system-test).
+If your service is already running with KV events, you can
+[check event delivery](#verify-kv-events) without a repository checkout.
+Run the other examples from a [repository checkout](installation.md#install-from-a-checkout)
+with KVCue installed. For release testing, use the [full system test](#full-system-test).
 
 ## Prepare one staging worker
 
@@ -54,6 +55,69 @@ After a pass, repeat the check through your [gateway](recipes.md) with
 synthetic conversations. Verify worker affinity, tokenization and salt
 handling in the actual request path. Measure latency separately using the
 [benchmarking guide](benchmarking.md).
+
+## Optional KV event check { #verify-kv-events }
+
+Use the [local event setup](quickstart.md#option-b-kv-events) with
+KVCue in shadow mode on port `8787` and an idle Qwen3-0.6B worker on
+port `8000`. Run this in the shell where you started KVCue so it
+shares `KVCUE_APP_TOKEN`. This example assumes vLLM needs no API key.
+
+The check sends **one real inference request** to vLLM with a new 4,096-token
+history and one extra token. It then asks KVCue how much of that history
+is cached. The hint contains only the handle and `typing`.
+
+```sh
+python - <<'PY'
+import os
+import secrets
+import time
+import httpx
+
+auth = {"Authorization": "Bearer " + os.environ["KVCUE_APP_TOKEN"]}
+ids = [1000 + secrets.randbelow(30000) for _ in range(4096)]
+with httpx.Client(base_url="http://127.0.0.1:8787", headers=auth, trust_env=False) as api:
+    api.get("/readyz").raise_for_status()
+    time.sleep(0.5)  # Give the subscriber time to connect.
+    prefix = api.post("/v1/prefixes", json={"token_ids": ids}).raise_for_status().json()
+    ref = {"handle": prefix["handle"]}
+    try:
+        prompt = {"model": "Qwen/Qwen3-0.6B", "prompt": ids + [1], "max_tokens": 1,
+                  "cache_salt": prefix["cache_salt"], "add_special_tokens": False}
+        httpx.post("http://127.0.0.1:8000/v1/completions", json=prompt,
+                   timeout=60, trust_env=False).raise_for_status()
+        time.sleep(0.25)  # Allow the worker to publish the new blocks.
+        hint = api.post("/v1/hints", json={**ref, "event": "typing"}).raise_for_status()
+        if hint.json()["decision"] != "queued":
+            raise SystemExit(hint.json()["decision"])
+        end = time.monotonic() + 3
+        while time.monotonic() < end:
+            r = api.post("/v1/placement", json=ref).raise_for_status()
+            if r.status_code == 200 and r.json()["cached_tokens"] == len(ids):
+                print("PASS", r.json()["worker"], len(ids), "cached tokens")
+                break
+            time.sleep(0.1)
+        else:
+            raise SystemExit("No full match. Check the socket, topic and worker load.")
+    finally:
+        api.post("/v1/forget", json=ref).raise_for_status()
+PY
+```
+
+With the generated worker name, expect this output.
+
+```text
+PASS default 4096 cached tokens
+```
+
+Only KV events can produce this [placement](api.md#read-a-worker-recommendation).
+A `resident_or_short` log is expected because the history is already
+cached. `queued` alone means KVCue scheduled a check.
+
+If you see `No full match`, compare the socket path and topic on both
+sides, check that the worker is idle, then rerun the **whole block**.
+A new prompt creates fresh events. See [socket troubleshooting](troubleshooting.md#kv-event-delivery)
+and [what happens when events stop](automatic-residency.md#if-events-stop).
 
 ## Optional CPU check
 

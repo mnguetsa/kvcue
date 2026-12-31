@@ -202,7 +202,7 @@ instead of launching the HTTP service.
 ### 3. Verify that events arrive
 
 `kvcue check` and `/readyz` verify worker reachability. With the local
-worker above, run the [quickstart socket check](quickstart.md#verify-kv-events)
+worker above, run the [optional KV event check](verification.md#verify-kv-events)
 in the service shell. Expect `PASS worker_a 4096 cached tokens` for
 this configuration. The generated template uses the name `default`.
 

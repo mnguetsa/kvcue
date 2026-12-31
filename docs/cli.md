@@ -85,7 +85,7 @@ to the same name as `model` in KVCue and restart vLLM. Plain `check` and
 `/readyz` still work with deployments that omit the optional metrics.
 
 Neither form of `check` verifies KV event delivery. Start `kvcue serve`
-and run the [quickstart socket check](quickstart.md#verify-kv-events).
+and run the [optional KV event check](verification.md#verify-kv-events).
 It sends one real inference request and checks the resulting cached prefix.
 For a live application, inspect [tenant counters](monitoring.md#tenant-counters).
 Verify worker metrics, model selection and [actual prefix reuse](verification.md)
