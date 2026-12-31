@@ -239,6 +239,51 @@ def test_metrics_fail_closed_on_unexpected_detail(cue, call):
     assert _TOKEN not in response.text
 
 
+def test_prometheus_is_opt_in_and_requires_a_dedicated_token(cue, call):
+    assert call("GET", "/metrics", headers=_AUTH).status_code == 404
+    with pytest.raises(ValueError, match="separate"):
+        create_app(cue, _KEYS, metrics_token=_OTHER)
+    with pytest.raises(ValueError, match="bearer"):
+        create_app(cue, _KEYS, metrics_token="too-short")
+    assert not cue.mock_calls
+
+
+def test_read_only_scrape_aggregates_without_identifiers():
+    async def run():
+        token = "private-prometheus-token-" * 2
+        scrape = {"Authorization": f"Bearer {token}"}
+        worker = Mock(spec=Backend)
+        worker.busy.return_value = False
+        cue = KVCue({"private_worker": worker})
+        app = create_app(cue, _KEYS, metrics_token=token)
+        async with app.router.lifespan_context(app), client(app) as session:
+            for headers in ({}, _AUTH, [*scrape.items(), *_AUTH.items()]):
+                assert (await session.get("/metrics", headers=headers)).status_code == 401
+            assert (await session.get("/metrics?tenant=alpha", headers=scrape)).status_code == 400
+            assert (await session.get("/v1/metrics", headers=scrape)).status_code == 401
+            assert (await session.post("/v1/hints", headers=scrape, json={})).status_code == 401
+            first = await session.get("/metrics", headers=scrape)
+            assert 'kvcue_hints_total{mode="shadow"} 0' in first.text
+            a = cue.register("alpha", [123456] * 4096, "private_worker")
+            b = cue.register("beta", [123456] * 16, "private_worker")
+            assert cue.hint("alpha", a, cached_tokens=0) == "queued"
+            assert cue.hint("beta", b, cached_tokens=0) == "short_history"
+            await cue.drain()
+            result = await session.get("/metrics", headers=scrape)
+            assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+            assert result.headers["content-type"] == "text/plain; version=0.0.4; charset=utf-8"
+            assert 'kvcue_decisions_total{mode="shadow",decision="would_warm"} 1' in result.text
+            assert 'kvcue_decisions_total{mode="shadow",decision="short_history"} 1' in result.text
+            assert 'kvcue_hints_total{mode="shadow"} 2' in result.text
+            for private in (*_KEYS, *_KEYS.values(), token, a, b, "private_worker", "123456"):
+                assert private not in result.text
+            own = (await session.get("/v1/metrics", headers=_AUTH)).json()
+            assert own["hints"] == 1 and "short_history" not in own
+            worker.warm.assert_not_awaited()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize(
     "error,status", [(ValueError, 400), (OverflowError, 503), (RuntimeError, 503), (OSError, 500)]
 )

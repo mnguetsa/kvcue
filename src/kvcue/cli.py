@@ -64,6 +64,24 @@ def _secret(name):
     return os.environ[name]
 
 
+def _decision_logger(style):
+    if style == "off":
+        return None
+    if style not in ("text", "json"):
+        raise ValueError("decision_log must be off, text or json")
+
+    def write(record):
+        if style == "json":
+            line = json.dumps(record, separators=(",", ":"))
+        else:
+            line = "INFO " + " ".join(
+                f"{key}={value if value is not None else '-'}" for key, value in record.items()
+            )
+        print(line, flush=True)
+
+    return write
+
+
 def load_service(path: Path):
     try:
         from .server import create_app
@@ -73,8 +91,13 @@ def load_service(path: Path):
         config = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         raise ValueError("could not read a valid TOML configuration") from None
-    if set(config) - {"settings", "tenants", "workers"}:
+    if set(config) - {"settings", "tenants", "workers", "observability"}:
         raise ValueError("unknown configuration table")
+    obs = config.get("observability", {})
+    if not isinstance(obs, dict) or set(obs) - {"decision_log", "metrics_token_env"}:
+        raise ValueError("invalid observability settings")
+    log = _decision_logger(obs.get("decision_log", "off"))
+    metrics_token = _secret(obs["metrics_token_env"]) if "metrics_token_env" in obs else None
     try:
         settings = Settings(**config.get("settings", {}))
     except (TypeError, OverflowError):
@@ -94,13 +117,13 @@ def load_service(path: Path):
         if not isinstance(spec, dict) or not required <= spec.keys() <= required | {"api_key_env"}:
             raise ValueError("each worker needs base_url, model and optionally api_key_env")
         secret = _secret(spec["api_key_env"]) if "api_key_env" in spec else None
-        if secret in auth:
+        if secret is not None and (secret in auth or secret == metrics_token):
             raise ValueError("use a separate credential for vLLM")
         backends[worker] = VLLMBackend(
             spec["base_url"], spec["model"], api_key=secret, timeout=settings.timeout_seconds
         )
-    cue = KVCue(backends, settings=settings)
-    return cue, create_app(cue, auth)
+    cue = KVCue(backends, settings=settings, on_decision=log)
+    return cue, create_app(cue, auth, metrics_token=metrics_token)
 
 
 async def check(cue):
@@ -111,7 +134,10 @@ async def check(cue):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="kvcue", description="Selective KV cache preparation")
+    parser = argparse.ArgumentParser(
+        prog="kvcue",
+        description="Selective KV Cache Prefetching for Long-Context LLM Conversations",
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {version('kvcue')}")
     commands = parser.add_subparsers(dest="command", required=True)
     smoke = commands.add_parser("demo", help="run a local, in-memory smoke test")

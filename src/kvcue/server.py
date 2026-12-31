@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
 from .core import KVCue
+from .prometheus import render_metrics
 
 _MAX_BODY = 1024 * 1024
 _NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
@@ -100,7 +101,9 @@ def _handle(data: dict[str, Any]) -> str:
     return handle
 
 
-def create_app(cue: KVCue, credentials: dict[str, str]) -> Starlette:
+def create_app(
+    cue: KVCue, credentials: dict[str, str], *, metrics_token: str | None = None
+) -> Starlette:
     """Bind each application token to its tenant. The app owns cue until shutdown."""
     entries = _credentials(credentials)
 
@@ -211,4 +214,23 @@ def create_app(cue: KVCue, credentials: dict[str, str]) -> Starlette:
         ],
     )
     app.router.redirect_slashes = False
+    if metrics_token is not None:
+        if not isinstance(metrics_token, str) or metrics_token in credentials:
+            raise ValueError("use a separate credential for Prometheus")
+        scrape_keys = _credentials({metrics_token: "prometheus"})
+
+        async def scrape(request: Request) -> Response:
+            if _authenticate(request, scrape_keys) is None:
+                return _error(401)
+            if request.scope.get("query_string"):
+                return _error(400)
+            try:
+                body = render_metrics(cue.settings.mode, cue.aggregate_metrics())
+            except Exception:
+                return _error(500)
+            return Response(
+                body, media_type="text/plain; version=0.0.4; charset=utf-8", headers=_HEADERS
+            )
+
+        app.router.routes.append(Route("/metrics", scrape, methods=["GET"]))
     return app

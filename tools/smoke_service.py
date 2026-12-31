@@ -50,9 +50,9 @@ class Worker(BaseHTTPRequestHandler):
         self.reply(json.dumps(result).encode(), "application/json")
 
 
-def exercise(service, port, key, worker):
-    def request(path, data=None, *, auth=True, status=200):
-        headers = {"Authorization": f"Bearer {key}"} if auth else {}
+def exercise(service, port, key, worker, metrics_key):
+    def request(path, data=None, *, token=key, status=200):
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
         body = None
         if data is not None:
             headers["Content-Type"] = "application/json"
@@ -62,12 +62,14 @@ def exercise(service, port, key, worker):
             response = conn.getresponse()
             if response.status != status:
                 raise RuntimeError(f"{path} returned HTTP {response.status}")
-            return response.read() if path == "/readyz" else json.load(response)
+            if response.headers.get_content_type() == "text/plain":
+                return response.read().decode()
+            return json.load(response)
 
     deadline = time.monotonic() + 10
     while service.poll() is None and time.monotonic() < deadline:
         try:
-            if request("/readyz", auth=False) == b"ok":
+            if request("/readyz", token=None) == "ok":
                 break
         except ConnectionRefusedError:
             pass
@@ -75,7 +77,9 @@ def exercise(service, port, key, worker):
     else:
         raise RuntimeError("Service did not start. Check the installed kvcue[server] package.")
 
-    request("/v1/metrics", auth=False, status=401)
+    request("/v1/metrics", token=None, status=401)
+    request("/v1/metrics", token=metrics_key, status=401)
+    request("/metrics", status=401)
     prefix = request("/v1/prefixes", {"token_ids": TOKENS}, status=201)
     hint = {"handle": prefix["handle"], "cached_tokens": 0, "event": "focus"}
     if request("/v1/hints", hint) != {"decision": "queued"}:
@@ -95,16 +99,22 @@ def exercise(service, port, key, worker):
         raise RuntimeError("Warm-up used the wrong cache salt")
     if call["prompt"] != [*TOKENS, 0] or call["max_tokens"] != 1:
         raise RuntimeError("Warm-up did not match the registered prefix")
+    samples = request("/metrics", token=metrics_key).splitlines()
+    labels = ('mode="smart",decision="completed"', 'decision="completed",mode="smart"')
+    if not any(f"kvcue_decisions_total{{{fields}}} 1" in samples for fields in labels):
+        raise RuntimeError("Prometheus did not report the completed warm-up")
 
 
 def main():
     key, upstream = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    metrics_key = secrets.token_urlsafe(32)
     with TemporaryDirectory() as tmp, ThreadingHTTPServer((HOST, 0), Worker) as worker:
         worker.auth = f"Bearer {upstream}"
         worker.calls = []
         config = Path(tmp) / "smoke.toml"
         config.write_text(
             '[settings]\nmode = "smart"\nallowed_hints = ["focus"]\n'
+            '[observability]\ndecision_log = "json"\nmetrics_token_env = "SMOKE_METRICS_KEY"\n'
             '[tenants]\nsmoke = "SMOKE_KEY"\n'
             f'[workers.default]\nbase_url = "http://{HOST}:{worker.server_port}"\n'
             'model = "smoke"\napi_key_env = "SMOKE_WORKER_KEY"\n',
@@ -115,27 +125,37 @@ def main():
             port = sock.getsockname()[1]
         args = [sys.executable, "-m", "kvcue", "serve", "--config", config.name]
         args += ["--host", HOST, "--port", str(port)]
-        env = dict(os.environ, SMOKE_KEY=key, SMOKE_WORKER_KEY=upstream)
+        env = dict(
+            os.environ, SMOKE_KEY=key, SMOKE_WORKER_KEY=upstream, SMOKE_METRICS_KEY=metrics_key
+        )
         env.pop("PYTHONPATH", None)
         thread = Thread(target=worker.serve_forever)
         thread.start()
         try:
-            with subprocess.Popen(args, cwd=tmp, env=env, stderr=subprocess.DEVNULL) as service:
+            with subprocess.Popen(
+                args, cwd=tmp, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            ) as service:
                 try:
-                    exercise(service, port, key, worker)
+                    exercise(service, port, key, worker, metrics_key)
                 finally:
                     service.terminate()
                     try:
-                        service.wait(timeout=12)
+                        output, _ = service.communicate(timeout=12)
                     except subprocess.TimeoutExpired:
                         service.kill()
                         raise
                 if service.returncode not in (0, -signal.SIGTERM):
                     raise RuntimeError("Service shut down unexpectedly")
+                lines = output.splitlines()
+                expected = dict(
+                    mode="smart", event="focus", tokens=len(TOKENS), decision="completed"
+                )
+                if len(lines) != 1 or not expected.items() <= json.loads(lines[0]).items():
+                    raise RuntimeError("Expected one completed decision in the JSON log")
         finally:
             worker.shutdown()
             thread.join()
-    print("PASS — smart focus hint completed one warm-up with the registered cache salt")
+    print("PASS — verified smart warm-up, cache salt, JSON log and authenticated Prometheus scrape")
 
 
 if __name__ == "__main__":

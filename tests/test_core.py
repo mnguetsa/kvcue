@@ -128,7 +128,10 @@ def test_expiry_and_rate_window_use_monotonic_time(monkeypatch):
 def test_worker_tenant_and_global_limits_release_after_early_cancellation():
     async def run():
         workers = {key: backend() for key in ("x", "y", "z")}
-        async with KVCue(workers, settings=Settings(max_inflight=2)) as cue:
+        records = []
+        async with KVCue(
+            workers, settings=Settings(max_inflight=2), on_decision=records.append
+        ) as cue:
             a = cue.register("a", TOKENS, "x")
             b = cue.register("b", TOKENS, "y")
             c = cue.register("c", TOKENS, "z")
@@ -141,6 +144,13 @@ def test_worker_tenant_and_global_limits_release_after_early_cancellation():
             await cue.drain()
             workers["x"].busy.assert_not_awaited()
             assert cue.metrics("a")["cancelled"] == 1
+            assert sorted(r["decision"] for r in records) == [
+                "cancelled",
+                "capacity",
+                "capacity",
+                "capacity",
+                "would_warm",
+            ]
             assert cue.hint("c", c, cached_tokens=0) == "queued"
             await cue.drain()
 
@@ -216,13 +226,32 @@ def test_backend_failures_release_capacity_and_hide_errors(reason):
         else:
             worker.busy.side_effect = asyncio.Event().wait
         cfg = Settings(mode="active", timeout_seconds=0.05, setup_ms=1, ms_per_token=0.001)
-        async with KVCue({"default": worker}, settings=cfg) as cue:
+        records = []
+        async with KVCue({"default": worker}, settings=cfg, on_decision=records.append) as cue:
             handle = cue.register("a", TOKENS)
             assert cue.hint("a", handle, cached_tokens=0) == "queued"
             await asyncio.wait_for(cue.drain(), 1)
             counts = cue.metrics("a")
             assert counts[reason] == 1 and counts["inflight"] == 0
             assert "sensitive" not in repr(counts)
+            assert records == [dict(mode="active", event="typing", tokens=4096, decision=reason)]
             assert worker.warm.await_count == int(reason == "backend_error")
+
+    asyncio.run(run())
+
+
+def test_observer_failure_does_not_change_admission():
+    def broken(record):
+        raise OSError("private")
+
+    async def run():
+        async with KVCue({"default": backend()}, on_decision=broken) as cue:
+            handle = cue.register("a", TOKENS)
+            assert cue.hint("a", handle, cached_tokens=0) == "queued"
+            await cue.drain()
+            assert cue.hint("a", handle, cached_tokens=0) == "duplicate"
+            counts = cue.metrics("a")
+            assert counts["would_warm"] == counts["duplicate"] == 1
+            assert counts["log_errors"] == counts["hints"] == 2
 
     asyncio.run(run())

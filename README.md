@@ -1,13 +1,13 @@
 # KVCue
 
-**Selective KV cache prefetching for long, returning LLM conversations**
+**Selective KV Cache Prefetching for Long-Context LLM Conversations**
 
 KVCue uses a typing or resume event to prepare a conversation’s history on an
 idle vLLM worker. The application sends a handle for a previously submitted
 prompt. The draft stays on the client. When the user presses Send, inference
 proceeds through the application’s existing route, even if KVCue is down.
 
-**0.2.0rc1 · Python 3.11+ · Shadow mode by default**
+**0.2.0rc2 · Python 3.11+ · Shadow mode by default**
 
 The best opportunity is a long history that has left GPU memory. Across six
 paired A100 probes with that condition, advance preparation saved **115 ms**
@@ -18,7 +18,7 @@ The [measurements](#results) explain the difference.
 
 [Install](#install) · [Quickstart](#quickstart) · [Results](#results) ·
 [Architecture](#inference-architecture) · [Python SDK](#python-sdk) · [Admission settings](#admission-settings) ·
-[HTTP service](#http-service) · [Deployment](#deployment) ·
+[HTTP service](#http-service) · [Logs and metrics](#logs-and-metrics) · [Deployment](#deployment) ·
 [Kubernetes](#kubernetes) · [Verification](#verification) · [Development](#development)
 
 ## Install
@@ -73,6 +73,7 @@ KVCUE_PID=$!
 ```
 
 Expect `Ready in shadow mode` and a listener at `127.0.0.1:8787`.
+Watch the service terminal for [hint decisions](#logs-and-metrics).
 For live warm-ups, change `mode` to `"smart"` and restart after verifying
 cache reuse on staging. Stop the background service with `kill "$KVCUE_PID"`.
 
@@ -187,6 +188,8 @@ async def on_typing(tenant, handle, known_cached_tokens):
 - Treat registration limits and hint failures as optional work. Send normal
   inference immediately. Inspect `cue.metrics(tenant)` and call
   `await cue.aclose()` at shutdown. Only tests should wait for `cue.drain()`.
+- To observe final outcomes in Python, pass `on_decision=print` or your own
+  synchronous callback to `KVCue(...)`. Keep it fast because it runs on the event loop.
 
 ## Admission settings
 
@@ -263,6 +266,7 @@ The service derives the tenant from the credential. Never send drafts.
 | `POST /v1/cancel` | `{"handle":"…"}` cancels pending preparation |
 | `POST /v1/forget` | `{"handle":"…"}` also drops the registered history |
 | `GET /v1/metrics` | Tenant counters including `queued`, `busy`, `would_warm`, `completed` and `backend_error` |
+| `GET /metrics` | Optional controller-wide Prometheus scrape with a separate read-only token |
 | `GET /healthz` and `GET /readyz` | Unauthenticated process and backend health checks |
 
 Use one process per independent controller. Handles, salts, quotas and
@@ -271,6 +275,67 @@ to the same controller. Keep tokens, handles and salts out of logs. Protect
 the API and worker metrics on a private network. Use TLS outside loopback.
 Read [vLLM’s security guidance](https://docs.vllm.ai/en/stable/usage/security/)
 before running multi-tenant infrastructure. Salting is one layer of isolation.
+
+## Logs and metrics
+
+`kvcue init` enables text logs. In an existing `kvcue.toml`, add or edit this
+table and restart `kvcue serve`. Without the table both options stay off.
+
+```toml
+[observability]
+decision_log = "text"  # "json" for collectors, "off" to disable
+# metrics_token_env = "KVCUE_METRICS_TOKEN"
+```
+
+The service writes one final outcome per valid hint to stdout. For example,
+these three shadow decisions would produce no generation requests.
+
+```text
+INFO mode=shadow event=typing tokens=7680 decision=would_warm
+INFO mode=shadow event=resume tokens=1024 decision=short_history
+INFO mode=shadow event=typing tokens=8192 decision=busy
+```
+
+`queued` is the immediate API response while the worker check runs.
+`would_warm` means the check passed. In smart or active mode, `completed`
+means the warm-up finished. Only the subsequent inference can confirm a hit.
+Logs contain the mode, configured event, full-block token count and outcome.
+Unknown events appear as `other`. An unavailable count appears as `-` or JSON `null`.
+
+**Prometheus and Grafana.** Uncomment `metrics_token_env` and supply a
+distinct random bearer token of at least 32 characters to the service.
+For a local test, run the export before starting the service.
+
+```sh
+export KVCUE_METRICS_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+# After restarting KVCue in this environment
+curl -fsS -H "Authorization: Bearer $KVCUE_METRICS_TOKEN" http://127.0.0.1:8787/metrics
+```
+
+For a [Prometheus scrape](https://prometheus.io/docs/prometheus/latest/configuration/configuration/),
+mount the same token in the scraper. Replace the example target with your
+private TLS endpoint and allow the scraper through your ingress policy.
+
+```yaml
+scrape_configs:
+  - job_name: kvcue
+    scheme: https
+    authorization:
+      credentials_file: /run/secrets/kvcue-metrics
+    static_configs:
+      - targets: ["kvcue.internal.example:443"]
+```
+
+In Grafana, use this PromQL query to chart final decisions per second.
+
+```promql
+sum by (mode, decision) (rate(kvcue_decisions_total[5m]))
+```
+
+The scrape also reports `kvcue_hints_total`, `kvcue_prepared_tokens_total`,
+`kvcue_warm_seconds_total`, `kvcue_handles` and `kvcue_inflight`. Counters
+reset on restart. Scrapes aggregate all tenants on one controller. For a
+single tenant, use its application token with `/v1/metrics`.
 
 ## Deployment
 

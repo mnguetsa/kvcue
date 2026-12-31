@@ -1,7 +1,7 @@
 [project]
 name = "kvcue"
-version = "0.2.0rc1"
-description = "Selective KV cache warm-up for long, returning LLM conversations"
+version = "0.2.0rc2"
+description = "Selective KV Cache Prefetching for Long-Context LLM Conversations"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["httpx>=0.28.1,<1"]

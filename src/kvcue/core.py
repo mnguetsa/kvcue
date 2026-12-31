@@ -5,7 +5,7 @@ import math
 import re
 import secrets
 from collections import Counter, deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -116,13 +116,18 @@ class KVCue:
     """An optional side channel. Normal submissions never wait on this object."""
 
     def __init__(
-        self, backends: Mapping[str, Backend], *, settings: Settings | None = None
+        self,
+        backends: Mapping[str, Backend],
+        *,
+        settings: Settings | None = None,
+        on_decision: Callable[[dict[str, str | int | None]], None] | None = None,
     ) -> None:
         if not backends:
             raise ValueError("configure at least one backend")
         for worker in backends:
             _name(worker)
         self.settings = settings or Settings()
+        self._on_decision = on_decision
         self._backends = dict(backends)
         self._tenants: dict[str, _Tenant] = {}
         self._entries: dict[str, _Prefix] = {}
@@ -221,8 +226,23 @@ class KVCue:
         if cached_tokens is not None and (type(cached_tokens) is not int or cached_tokens < 0):
             raise ValueError("cached_tokens must be a nonnegative estimate or None")
 
-        def decide(reason):
+        state.counts["hints"] += 1
+        tokens = None
+
+        def decide(reason: str) -> str:
             state.counts[reason] += 1
+            if self._on_decision is not None:
+                # Only operator-configured event names may leave the controller.
+                record = {
+                    "mode": cfg.mode,
+                    "event": event if event in cfg.allowed_hints else "other",
+                    "tokens": tokens,
+                    "decision": reason,
+                }
+                try:
+                    self._on_decision(record)
+                except Exception:
+                    state.counts["log_errors"] += 1
             return reason
 
         if cfg.mode == "off":
@@ -232,10 +252,11 @@ class KVCue:
         entry = self._lookup(tenant, handle)
         if entry is None:
             return decide("unknown")
+        tokens = len(entry.tokens)
         loop = asyncio.get_running_loop()
         now = loop.time()
         smart = cfg.mode in ("shadow", "smart")
-        if smart and len(entry.tokens) < cfg.min_history_tokens:
+        if smart and tokens < cfg.min_history_tokens:
             return decide("short_history")
         if cached_tokens is None:
             threshold = cfg.assume_evicted_after_seconds
@@ -243,9 +264,9 @@ class KVCue:
                 return decide("unknown_residency")
             state.counts["estimated_eviction"] += 1
             cached_tokens = 0
-        missing = len(entry.tokens) - cached_tokens
+        missing = tokens - cached_tokens
         if missing < cfg.min_missing_tokens or (
-            smart and missing < cfg.min_missing_fraction * len(entry.tokens)
+            smart and missing < cfg.min_missing_fraction * tokens
         ):
             return decide("resident_or_short")
         estimate = (cfg.setup_ms + cfg.ms_per_token * missing) / 1000
@@ -272,49 +293,47 @@ class KVCue:
         def release(done):
             self._jobs.pop(handle, None)
             self._reserved.discard(reservation)
-            if done.cancelled():
-                state.counts["cancelled"] += 1
+            decide("cancelled" if done.cancelled() else done.result())
 
         # A task cancelled before first execution never reaches a finally block.
         task.add_done_callback(release)
-        return decide("queued")
+        state.counts["queued"] += 1
+        return "queued"
 
-    async def _prepare(self, entry, state, deadline, estimate):
+    async def _prepare(self, entry, state, deadline, estimate) -> str:
         backend = self._backends[entry.worker]
         loop = asyncio.get_running_loop()
         cfg = self.settings
         try:
             async with asyncio.timeout_at(deadline):
                 if await backend.busy() is not False:
-                    state.counts["busy"] += 1
-                    return
+                    return "busy"
                 start = loop.time()
                 factor = state.slowdown.get(entry.worker, 1.0)
                 if start >= deadline:
-                    state.counts["timeout"] += 1
-                elif cfg.mode in ("smart", "shadow") and deadline - start < estimate * factor:
-                    state.counts["too_late_after_check"] += 1
-                elif cfg.mode == "shadow":
-                    state.counts["would_warm"] += 1
-                else:
-                    state.counts["dispatched"] += 1
-                    await backend.warm(entry.tokens, cache_salt=state.salt)
-                    elapsed = loop.time() - start
-                    if cfg.mode == "smart":
-                        # Learn only from this worker and tenant. Never lower the
-                        # configured floor or let a single slow sample dominate.
-                        ratio = min(4.0, elapsed / estimate)
-                        state.slowdown[entry.worker] = max(
-                            1.0, factor + cfg.timing_weight * (ratio - factor)
-                        )
-                    state.counts["completed"] += 1
-                    state.counts["warm_ms"] += round(1000 * elapsed)
-                    state.counts["prepared_tokens"] += len(entry.tokens)
+                    return "timeout"
+                if cfg.mode in ("smart", "shadow") and deadline - start < estimate * factor:
+                    return "too_late_after_check"
+                if cfg.mode == "shadow":
+                    return "would_warm"
+                state.counts["dispatched"] += 1
+                await backend.warm(entry.tokens, cache_salt=state.salt)
+                elapsed = loop.time() - start
+                if cfg.mode == "smart":
+                    # Learn only from this worker and tenant. Never lower the
+                    # configured floor or let a single slow sample dominate.
+                    ratio = min(4.0, elapsed / estimate)
+                    state.slowdown[entry.worker] = max(
+                        1.0, factor + cfg.timing_weight * (ratio - factor)
+                    )
+                state.counts["warm_ms"] += round(1000 * elapsed)
+                state.counts["prepared_tokens"] += len(entry.tokens)
+                return "completed"
         except TimeoutError:
-            state.counts["timeout"] += 1
+            return "timeout"
         except Exception:
             # Never include upstream errors, token IDs or customer data in telemetry.
-            state.counts["backend_error"] += 1
+            return "backend_error"
 
     def cancel(self, tenant: str, handle: str) -> None:
         """Best effort. An engine may already have scheduled the request."""
@@ -333,6 +352,13 @@ class KVCue:
             handles=state.handles,
             inflight=sum(t == tenant for t, _ in self._reserved),
         )
+
+    def aggregate_metrics(self) -> dict[str, int]:
+        """Snapshot this controller without looking up or creating any tenant."""
+        totals = Counter()
+        for state in self._tenants.values():
+            totals.update(state.counts)
+        return dict(totals, handles=len(self._entries), inflight=len(self._jobs))
 
     async def drain(self) -> None:
         """Wait for currently scheduled attempts, for shutdown and diagnostics."""

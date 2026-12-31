@@ -23,6 +23,12 @@ max_handles = 1024
 handles_per_tenant = 128
 max_tenants = 128
 
+[observability]
+# Print final decisions to stdout. Choose "text", "json" or "off".
+decision_log = "text"
+# Enable GET /metrics with a separate read-only bearer credential.
+# metrics_token_env = "KVCUE_METRICS_TOKEN"
+
 # Values are environment variable names. Never put secrets in this file.
 [tenants]
 demo = "KVCUE_APP_TOKEN"
