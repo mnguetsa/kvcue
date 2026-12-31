@@ -1,8 +1,23 @@
 [project]
 name = "kvcue"
-version = "0.1.0"
-description = "KVCue: Client-Driven KV Cache Prefetching and Cache-Aware Routing for Distributed LLM Serving"
+version = "0.2.0rc1"
+description = "Selective KV cache warm-up for long, returning LLM conversations"
+readme = "README.md"
 requires-python = ">=3.11"
+dependencies = ["httpx>=0.28.1,<1"]
+keywords = ["llm", "inference", "kv-cache", "vllm", "prefetch"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python :: 3 :: Only",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Source = "https://github.com/mnguetsa/kvcue"
+Issues = "https://github.com/mnguetsa/kvcue/issues"
+
+[project.optional-dependencies]
+server = ["starlette>=0.49.1,<2", "uvicorn>=0.35,<1"]
 
 [project.scripts]
 kvcue = "kvcue.cli:main"
@@ -11,11 +26,15 @@ kvcue = "kvcue.cli:main"
 requires = ["uv_build>=0.10,<0.15"]
 build-backend = "uv_build"
 
+[tool.uv.build-backend]
+source-exclude = ["benchmarks", "runs", ".tools", "dist", ".venv", "uv.lock"]
+
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.9"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+testpaths = ["tests", "benchmarks"]
 
 [tool.ruff]
 line-length = 100

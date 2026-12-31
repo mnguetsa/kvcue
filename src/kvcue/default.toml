@@ -1,0 +1,33 @@
+# Change shadow to smart only after checking your service and capacity.
+[settings]
+mode = "shadow"
+allowed_hints = ["typing", "resume"]
+block_size = 16
+min_history_tokens = 4096
+min_missing_tokens = 4096
+min_missing_fraction = 0.5
+# Optionally infer a miss from registration age if cached_tokens is unavailable.
+# assume_evicted_after_seconds = 180
+setup_ms = 100
+ms_per_token = 0.015
+timing_weight = 0.25
+timeout_seconds = 3.0
+cooldown_seconds = 15
+ttl_seconds = 900
+max_inflight = 4
+per_tenant_per_minute = 30
+max_prefix_tokens = 32768
+tokens_per_tenant = 262144
+max_stored_tokens = 1048576
+max_handles = 1024
+handles_per_tenant = 128
+max_tenants = 128
+
+# Values are environment variable names. Never put secrets in this file.
+[tenants]
+demo = "KVCUE_APP_TOKEN"
+
+[workers.default]
+base_url = "http://127.0.0.1:8000"
+model = "Qwen/Qwen3-0.6B"
+# api_key_env = "VLLM_API_KEY"

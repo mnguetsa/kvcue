@@ -10,3 +10,9 @@ __pycache__/
 dist/
 /runs/
 /.tools/
+/build/
+/.coverage
+/.mypy_cache/
+*.pem
+*.key
+/kvcue.toml

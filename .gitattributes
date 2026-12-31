@@ -1,2 +1,0 @@
-# Unified diff context lines have a required space before tabs and empty lines.
-scripts/blis/*.patch whitespace=-space-before-tab,-blank-at-eol

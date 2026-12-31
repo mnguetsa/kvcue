@@ -1,140 +1,163 @@
-"""Simulate local or shared KV caching with optional client hints."""
+"""Command-line entry point for the installed package."""
 
 import argparse
+import asyncio
+import json
 import os
-import subprocess
-from contextlib import ExitStack
+import re
+import tomllib
+from importlib.metadata import version
+from importlib.resources import files
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
-from kvcue.adapters.blis import BlisBackend
-from kvcue.adapters.blis_routing import POLICIES, Routing
-from kvcue.adapters.blis_storage import DEVICES, FAULTS, SharedConfig
-from kvcue.experiments.runner import run
-from kvcue.experiments.workload import generate, generate_clients, load_trace
+from . import KVCue, Settings, VLLMBackend
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--blis",
-        type=Path,
-        help="override the BLIS executable for this variant",
-    )
-    parser.add_argument(
-        "--config",
-        type=Path,
-        default=Path("configs/blis"),
-        help="BLIS scenario and routing configuration (default configs/blis)",
-    )
-    parser.add_argument("--seed", type=int, help="generator seed (default 42)")
-    parser.add_argument("--requests", type=int, help="generated request count (default 1000)")
-    parser.add_argument("--trace", type=Path, help="replay an existing trace.json")
-    parser.add_argument("--clients", type=int, help="generate a multi-client trace with hints")
-    parser.add_argument("--lead-ms", type=int, help="generated hint lead time in ms (default 100)")
-    parser.add_argument("--workers", type=int, default=2, help="simulated replicas (default 2)")
-    parser.add_argument(
-        "--format",
-        choices=("text", "json"),
-        default="json",
-        help="print a readable report or the protocol summary (default JSON for Python)",
-    )
-    parser.add_argument("--out", type=Path, help="save report.md and run files in a new directory")
-    parser.add_argument("--prefetch", action="store_true", help="enable client hints in a v2 trace")
-    parser.add_argument(
-        "--preparation",
-        choices=("warmup", "transfer", "adaptive"),
-        help="hint mechanism (default warmup)",
-    )
-    parser.add_argument(
-        "--expected-lead-ms",
-        type=int,
-        help="adaptive estimate of advance notice, independent of actual lead (100 ms)",
-    )
-    parser.add_argument(
-        "--routing",
-        choices=POLICIES,
-        default="load-only",
-        help="llm-d worker selection policy (default load-only)",
-    )
-    parser.add_argument(
-        "--kv-event-delay-us",
-        type=int,
-        default=0,
-        help="delay before the router sees KV changes in microseconds",
-    )
-    parser.add_argument(
-        "--explain-routing",
-        action="store_true",
-        help="save per-worker scores in raw/routing.jsonl (requires --out)",
-    )
-    group = parser.add_argument_group("variant B")
-    group.add_argument("--shared", action="store_true", help="enable on-demand shared storage")
-    group.add_argument("--shared-mib", type=int, help="shared capacity in MiB (default 512)")
-    group.add_argument("--host-mib", type=int, help="CPU cache per worker in MiB (default 128)")
-    group.add_argument("--device", choices=DEVICES, help="BLIS storage device (default nvme_gen4)")
-    group.add_argument("--fault", choices=FAULTS, help="inject a shared-storage fault")
-    args = parser.parse_args()
-    if args.prefetch and args.trace is None and args.clients is None:
-        args.trace = Path("configs/traces/multi-client.json")
-    if args.trace and any(
-        v is not None for v in (args.seed, args.requests, args.clients, args.lead_ms)
-    ):
-        parser.error("--trace cannot be combined with generation options")
-    if args.lead_ms is not None and args.clients is None:
-        parser.error("--lead-ms requires --clients")
-    if args.explain_routing and not args.out:
-        parser.error("--explain-routing requires --out")
-    if args.preparation and not args.prefetch:
-        parser.error("--preparation requires --prefetch")
-    if args.expected_lead_ms is not None and args.preparation != "adaptive":
-        parser.error("--expected-lead-ms requires --preparation adaptive")
-    try:
-        if args.trace:
-            trace = load_trace(args.trace)
-        else:
-            seed = 42 if args.seed is None else args.seed
-            count = 1000 if args.requests is None else args.requests
-            trace = (
-                generate(seed, count)
-                if args.clients is None
-                else generate_clients(
-                    seed, count, args.clients, 100 if args.lead_ms is None else args.lead_ms
-                )
+class _Memory:
+    """Small deterministic backend for the offline smoke test."""
+
+    def __init__(self):
+        self.items = set()
+
+    async def busy(self):
+        return False
+
+    async def healthy(self):
+        return True
+
+    async def warm(self, token_ids, *, cache_salt):
+        self.items.add((cache_salt, token_ids))
+
+    async def aclose(self):
+        self.items.clear()
+
+
+async def demo(mode):
+    backend = _Memory()
+    async with KVCue({"default": backend}, settings=Settings(mode=mode)) as cue:
+        tokens = tuple(range(7680))
+        key = cue.register("demo", tokens)
+        decision = cue.hint("demo", key, cached_tokens=0)
+        await cue.drain()
+        reused = (cue.cache_salt("demo"), tokens) in backend.items
+        if reused != (mode in ("active", "smart")):
+            raise RuntimeError("offline cache check failed")
+        print(
+            json.dumps(
+                dict(
+                    backend="in-memory",
+                    mode=mode,
+                    decision=decision,
+                    reused_tokens=len(tokens) if reused else 0,
+                    metrics=cue.metrics("demo"),
+                ),
+                indent=2,
             )
-        options = {
-            key: value
-            for key in ("shared_mib", "host_mib", "device", "fault")
-            if (value := getattr(args, key)) is not None
-        }
-        if options and not args.shared:
-            parser.error("shared storage options require --shared or make shared")
-        shared = SharedConfig(**options) if args.shared else None
-        default = (
-            os.getenv("KVCUE_BLIS_SHARED", ".tools/blis-shared")
-            if shared
-            else os.getenv("KVCUE_BLIS", ".tools/blis")
         )
-        if args.preparation in ("transfer", "adaptive"):
-            default = os.getenv("KVCUE_BLIS_TRANSFER", ".tools/blis-transfer")
-        backend = BlisBackend(
-            args.blis or Path(default),
-            args.config,
-            args.workers,
-            shared,
-            prefetch=args.prefetch,
-            routing=Routing(args.routing, args.kv_event_delay_us, args.explain_routing),
-            preparation=args.preparation or "warmup",
-            expected_lead_ms=100 if args.expected_lead_ms is None else args.expected_lead_ms,
+
+
+def _secret(name):
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Z_][A-Z_0-9]*", name):
+        raise ValueError("use an environment variable name for each credential")
+    if not os.getenv(name):
+        raise ValueError("a credential environment variable is unset")
+    return os.environ[name]
+
+
+def load_service(path: Path):
+    try:
+        from .server import create_app
+    except ImportError:
+        raise ValueError("install the kvcue[server] extra") from None
+    try:
+        config = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise ValueError("could not read a valid TOML configuration") from None
+    if set(config) - {"settings", "tenants", "workers"}:
+        raise ValueError("unknown configuration table")
+    try:
+        settings = Settings(**config.get("settings", {}))
+    except (TypeError, OverflowError):
+        raise ValueError("invalid settings") from None
+    tenants = config.get("tenants")
+    workers = config.get("workers")
+    if not isinstance(tenants, dict) or not 1 <= len(tenants) <= settings.max_tenants:
+        raise ValueError("configure tenants within the tenant limit")
+    if not isinstance(workers, dict) or not workers:
+        raise ValueError("configure at least one worker")
+    auth = {_secret(name): tenant for tenant, name in tenants.items()}
+    if len(auth) != len(tenants):
+        raise ValueError("use distinct tenant credentials")
+    backends = {}
+    for worker, spec in workers.items():
+        required = {"base_url", "model"}
+        if not isinstance(spec, dict) or not required <= spec.keys() <= required | {"api_key_env"}:
+            raise ValueError("each worker needs base_url, model and optionally api_key_env")
+        secret = _secret(spec["api_key_env"]) if "api_key_env" in spec else None
+        if secret in auth:
+            raise ValueError("use a separate credential for vLLM")
+        backends[worker] = VLLMBackend(
+            spec["base_url"], spec["model"], api_key=secret, timeout=settings.timeout_seconds
         )
-        with ExitStack() as stack:
-            out = args.out or Path(stack.enter_context(TemporaryDirectory())) / "run"
-            run(trace, backend, out)
-            output = "summary.json" if args.format == "json" else "report.md"
-            print((out / output).read_text(encoding="utf-8"), end="")
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    cue = KVCue(backends, settings=settings)
+    return cue, create_app(cue, auth)
+
+
+async def check(cue):
+    async with cue:
+        if not await cue.healthy():
+            raise ValueError("backend unavailable")
+        print(f"Ready in {cue.settings.mode} mode")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="kvcue", description="Selective KV cache preparation")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version('kvcue')}")
+    commands = parser.add_subparsers(dest="command", required=True)
+    smoke = commands.add_parser("demo", help="run a local, in-memory smoke test")
+    smoke.add_argument("--mode", choices=("off", "shadow", "smart", "active"), default="smart")
+    init = commands.add_parser("init", help="write a new shadow-mode configuration")
+    verify = commands.add_parser("check", help="validate service settings and backend health")
+    serve = commands.add_parser("serve", help="run the trusted application API")
+    for action in (init, verify, serve):
+        action.add_argument("--config", type=Path, default=Path("kvcue.toml"))
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8787)
+    args = parser.parse_args()
+    try:
+        if args.command == "demo":
+            asyncio.run(demo(args.mode))
+            return
+        if args.command == "init":
+            template = files("kvcue").joinpath("default.toml").read_text(encoding="utf-8")
+            try:
+                with args.config.open("x", encoding="utf-8") as stream:
+                    stream.write(template)
+            except FileExistsError:
+                parser.error("configuration already exists, choose another --config path")
+            except OSError:
+                parser.error("could not write configuration")
+            print(f"Wrote {args.config}. Set KVCUE_APP_TOKEN and check the worker URL and model.")
+            return
+        cue, app = load_service(args.config)
+        if args.command == "check":
+            asyncio.run(check(cue))
+            return
+        import uvicorn
+
+        if not 1 <= args.port <= 65535:
+            parser.error("port must be in [1, 65535]")
+        uvicorn.run(
+            app,
+            host=args.host,
+            port=args.port,
+            workers=1,
+            access_log=False,
+            proxy_headers=False,
+            limit_concurrency=64,
+            timeout_keep_alive=5,
+            timeout_graceful_shutdown=10,
+            server_header=False,
+        )
+    except ValueError as exc:
         parser.error(str(exc))
-
-
-if __name__ == "__main__":
-    main()

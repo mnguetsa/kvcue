@@ -1,0 +1,98 @@
+# One controller per routing shard. Set the image and provide the Secret and ConfigMap first.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kvcue
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: kvcue
+  template:
+    metadata:
+      labels:
+        app: kvcue
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 20
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kvcue
+          image: registry.example.com/inference/kvcue:0.2.0rc1
+          ports:
+            - name: http
+              containerPort: 8787
+          env:
+            - name: KVCUE_APP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: kvcue-app
+                  key: token
+          volumeMounts:
+            - name: settings
+              mountPath: /etc/kvcue
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: settings
+          configMap:
+            name: kvcue-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kvcue
+spec:
+  type: ClusterIP
+  selector:
+    app: kvcue
+  ports:
+    - name: http
+      port: 8787
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kvcue-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app: kvcue
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: inference-gateway
+      ports:
+        - protocol: TCP
+          port: 8787
