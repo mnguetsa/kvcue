@@ -19,6 +19,10 @@
   <a href="#deployment">Deployment</a>
 </p>
 
+<p align="center">
+  ⭐ If you find KVCue useful, <a href="https://github.com/mnguetsa/kvcue">give it a star on GitHub</a>.
+</p>
+
 KVCue uses a typing or resume event to prepare a conversation’s history on an
 idle vLLM worker. The application sends a handle for a previously submitted
 prompt. The draft stays on the client. When the user presses Send, inference
