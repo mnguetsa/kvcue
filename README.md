@@ -12,6 +12,7 @@
 </p>
 
 <p align="center">
+  <a href="#how-it-works">How it works</a> ·
   <a href="#install">Install</a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="#results">Results</a> ·
@@ -23,10 +24,26 @@
   ⭐ If you find KVCue useful, <a href="https://github.com/mnguetsa/kvcue">give it a star on GitHub</a>.
 </p>
 
-KVCue uses a typing or resume event to prepare a conversation’s history on an
-idle vLLM worker. The application sends a handle for a previously submitted
-prompt. The draft stays on the client. When the user presses Send, inference
-proceeds through the application’s existing route, even if KVCue is down.
+KVCue is a Python SDK and optional HTTP service that helps **vLLM** prepare
+the key-value (KV) cache for a long conversation while the user types.
+The draft stays on the client. Normal inference never waits for KVCue.
+
+## How it works
+
+1. **Register the history.** Your application registers the previous prompt’s
+   token IDs and target worker. KVCue keeps the tokens in memory and returns
+   a handle. The worker manages the KV cache.
+2. **Check a hint.** On typing or resume, the app sends the handle and
+   estimates of cache coverage and time until submission. KVCue checks the
+   missing history, time budget and worker load. The default `shadow` mode
+   records the decision and stops here.
+3. **Warm the prefix.** In `smart` mode, KVCue can ask an idle worker to
+   generate one token. KVCue discards the output. vLLM can reuse the cached
+   computation when the same worker receives the matching prefix and cache salt.
+
+KVCue [calls vLLM directly](src/kvcue/vllm.py). **NVIDIA Dynamo** can route
+normal requests, and **LMCache** can store KV blocks in host memory for
+vLLM to restore. Both are [optional components](#inference-architecture).
 
 In a replay of Alibaba Qwen conversations, selective prefetching reduced
 mean time to first token by **11.0%** across 1,419 long-history follow-ups
@@ -37,7 +54,7 @@ saved **115 ms** on average. [See the conditions and limits](#results).
 <details>
 <summary>Contents</summary>
 
-[Install](#install) · [Quickstart](#quickstart) · [Results](#results) ·
+[How it works](#how-it-works) · [Install](#install) · [Quickstart](#quickstart) · [Results](#results) ·
 [Architecture](#inference-architecture) · [Python SDK](#python-sdk) · [Admission settings](#admission-settings) ·
 [HTTP service](#http-service) · [Logs and metrics](#logs-and-metrics) · [Deployment](#deployment) ·
 [Kubernetes](#kubernetes) · [Verification](#verification) · [Development](#development)
@@ -131,18 +148,22 @@ of one trace, so they can differ slightly from ratios of the displayed means.
 
 ### Controlled A100 tests
 
-Two idle A100 40 GB workers ran Qwen3-0.6B with vLLM, Dynamo and private
-LMCache pools. Each pair used the same follow-up and submission deadline.
-We alternated which worker received the hint.
+Two idle A100 40 GB workers ran Qwen3-0.6B with vLLM and a private LMCache
+host cache per worker. The [experiment driver](https://github.com/mnguetsa/kvcue/blob/a1d5f038d125d672a3607962c8acb178a7b382d0/scripts/serving/history.py#L26-L114)
+sent requests through NVIDIA Dynamo and explicitly selected the worker.
+Each pair used the same follow-up and submission deadline. We alternated
+which worker received the hint.
 
 | 7,680-token history | Pairs | Mean TTFT without preparation | With preparation | Mean reduction |
 | --- | ---: | ---: | ---: | ---: |
 | Evicted from GPU and host | 6 | 190.81 ms | 75.35 ms | **60.5%** |
 | Already resident | 2 | 80.14 ms | 75.92 ms | 5.3% |
 
-For evicted histories, preparation took 177–187 ms and finished before
-submission with 1, 3 or 10 seconds of notice. It shifted work into typing
-time. The resident sample is too small to establish a reliable benefit.
+In all six fully evicted pairs, LMCache restored zero tokens. The worker
+recomputed the prefix in advance, so the follow-up could reuse all 7,680
+tokens on the GPU. Preparation took 177–187 ms and finished before
+submission with 1, 3 or 10 seconds of notice. The resident sample is too
+small to establish a reliable benefit.
 Two [partial host restores](benchmarks/data/history.csv) are outside both
 conditions. On a busy worker, extra preparation can delay other requests.
 
@@ -155,9 +176,11 @@ session state and worker placement. **KVCue never proxies normal inference.**
 ```mermaid
 flowchart LR
     C[Chat client] -->|Send| G[Application gateway]
-    G --> R[Existing router]
+    G --> R["Router (e.g. NVIDIA Dynamo)"]
     R --> A[vLLM worker A]
     R --> B[vLLM worker B]
+    A <-->|optional| LA[LMCache A]
+    B <-->|optional| LB[LMCache B]
     C -. Typing event .-> G
     G -. Register or hint .-> K[KVCue]
     K -. Load check and optional warm-up .-> A
@@ -179,12 +202,11 @@ flowchart LR
 | Existing infrastructure | Integration point |
 | --- | --- |
 | Direct vLLM | Enable [prefix caching](https://docs.vllm.ai/en/stable/design/prefix_caching/). Expose `/health`, `/metrics` and `/v1/completions` privately to KVCue. |
-| Multiple workers or Dynamo | Add a `[workers.<name>]` table per addressable engine. Register the target by name. Dynamo can keep routing demand. A generic load-balanced endpoint cannot guarantee that preparation and demand meet. |
-| LMCache | Leave the KV connector on the inference worker. Include retrievable KV in the decision when available. KVCue performs a normal completion and has no direct LMCache restore API. |
+| [NVIDIA Dynamo](https://docs.nvidia.com/dynamo/knowledge-base/modular-components/router/router-design) (optional) | Keep Dynamo on the normal inference path. Configure a direct `[workers.<name>]` endpoint for each vLLM worker and register the target by name. KVCue does not ask Dynamo to select or pin a worker. |
+| [LMCache](https://docs.lmcache.ai/kv_cache/cpu_ram.html) (optional) | Configure the KV connector on the vLLM worker. vLLM handles restores through that connector. KVCue uses the application’s cache estimate and never queries LMCache directly. |
 
-If workers only expose a shared frontend, first verify placement and salt
-propagation. The packaged connector targets direct vLLM origins. The
-Dynamo and LMCache combinations were tested separately in earlier studies.
+If you use a shared frontend, verify worker placement and cache-salt
+propagation. A follow-up routed elsewhere can miss the warmed prefix.
 
 ## Python SDK
 
