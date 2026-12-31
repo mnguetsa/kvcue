@@ -81,6 +81,24 @@ before switching to smart mode.
 
 ## Results
 
+### A100 streaming tests
+
+For fully evicted 7,680-token conversations, KVCue received a typing hint
+one second before Send and used vLLM KV events to decide whether to prepare
+the history. The table shows the average wait from Send to the first
+visible text on NVIDIA A100 GPUs.
+
+| vLLM | Without hints | With KVCue | Improvement |
+| --- | ---: | ---: | ---: |
+| 0.35 | 189 ms | 102 ms | **46.1%** |
+| 0.36 | 147 ms | 61 ms | **58.8%** |
+
+Each version ran [four paired trials](https://mnguetsa.github.io/kvcue/verification/#full-system-test)
+with a second request streaming at the same time. Percentages use unrounded
+times. vLLM 0.35 used eager execution and 0.36 used compiled execution.
+
+### Earlier long-history experiments
+
 Earlier experiments measured time to first token on follow-ups sharing at
 least 7,680 tokens with the previous turn.
 
