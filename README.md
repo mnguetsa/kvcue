@@ -33,10 +33,10 @@ The draft stays on the client. Normal inference never waits for KVCue.
 1. **Register the history.** Your application registers the previous prompt’s
    token IDs and target worker. KVCue keeps the tokens in memory and returns
    a handle. The worker manages the KV cache.
-2. **Check a hint.** On typing or resume, the app sends the handle and
-   estimates of cache coverage and time until submission. KVCue checks the
-   missing history, time budget and worker load. The default `shadow` mode
-   records the decision and stops here.
+2. **Check a hint.** On a [typing or resume event](#frontend-integration),
+   the backend sends the handle, estimated cache coverage and time until
+   submission. KVCue checks the missing history, time budget and worker load.
+   The default `shadow` mode records the decision and stops here.
 3. **Warm the prefix.** In `smart` mode, KVCue can ask an idle worker to
    generate one token. KVCue discards the output. vLLM can reuse the cached
    computation when the same worker receives the matching prefix and cache salt.
@@ -55,7 +55,8 @@ saved **115 ms** on average. [See the conditions and limits](#results).
 <summary>Contents</summary>
 
 [How it works](#how-it-works) · [Install](#install) · [Quickstart](#quickstart) · [Results](#results) ·
-[Architecture](#inference-architecture) · [Python SDK](#python-sdk) · [Admission settings](#admission-settings) ·
+[Architecture](#inference-architecture) · [Frontend integration](#frontend-integration) ·
+[Python SDK](#python-sdk) · [Admission settings](#admission-settings) ·
 [HTTP service](#http-service) · [Logs and metrics](#logs-and-metrics) · [Deployment](#deployment) ·
 [Kubernetes](#kubernetes) · [Verification](#verification) · [Development](#development)
 
@@ -207,6 +208,68 @@ flowchart LR
 
 If you use a shared frontend, verify worker placement and cache-salt
 propagation. A follow-up routed elsewhere can miss the warmed prefix.
+
+## Frontend integration
+
+Send activity events to **your application backend**. In this example,
+your app implements `POST /api/chat/activity` using its existing session
+and CSRF protection. The browser sends only a conversation ID and an event.
+Keep the KVCue bearer token, handle, cache salt and token IDs on the server.
+
+This JavaScript example assumes a `<form id="chat">` with a `name="message"` field.
+It sends `typing` once when the draft becomes nonempty and `cancel` when
+the user clears it. Your existing submit handler sends the message immediately.
+
+```js
+function bindChatHints(form, conversationId, csrfToken, reopened = false) {
+  const input = form.elements.namedItem("message");
+  const listeners = new AbortController();
+  const options = { signal: listeners.signal };
+  let lastHint = null;
+
+  function notify(event) {
+    if (event === lastHint) return;
+    lastHint = event === "cancel" ? null : event;
+    void fetch("/api/chat/activity", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
+      body: JSON.stringify({ conversationId, event }),
+    }).catch(() => {}); // Hints are optional. Message delivery is independent.
+  }
+
+  if (reopened) notify("resume");
+  input.addEventListener("input", () => {
+    if (input.value.trim()) notify("typing");
+    else if (lastHint) notify("cancel");
+  }, options);
+  form.addEventListener("submit", () => { lastHint = null; }, options);
+
+  return () => {
+    listeners.abort();
+    if (lastHint) notify("cancel");
+  };
+}
+
+// Pass true to send a resume hint when reopening a conversation.
+const form = document.querySelector("#chat");
+const unbind = bindChatHints(form, conversationId, csrfToken, true);
+// Call unbind() before switching conversations or removing the form.
+```
+
+**Backend handling.** Authenticate the user, verify conversation ownership
+and look up the handle registered after the previous turn. Skip hints if
+there is no current handle. Map only these events to the [KVCue API](#http-service).
+
+| Browser event | Backend action |
+| --- | --- |
+| `typing` or `resume` | Send `POST /v1/hints` with the handle, event and server estimates of `cached_tokens` and `lead_ms`. |
+| `cancel` | Send `POST /v1/cancel` with just the handle. Cancellation is best effort. |
+
+Omit `cached_tokens` when residency is unknown. Use `0` only for a known
+miss. The `kvcue init` configuration enables both hint events in shadow
+mode. For the Python SDK, set `allowed_hints=("typing", "resume")` to
+enable both. Check [decision logs](#logs-and-metrics) for `would_warm`
+or the reason KVCue skipped preparation.
 
 ## Python SDK
 
