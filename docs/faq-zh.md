@@ -20,7 +20,7 @@
 
 ## 不知道还有多少历史在缓存里怎么办？
 
-[启用 vLLM 缓存事件](automatic-residency.md)后，应用后端只需发送句柄和事件类型。KVCue 会估算各实例可复用的历史长度，并优先推荐缓存匹配最长的空闲实例。若无法可靠估算，KVCue 会跳过预热并记录 `unknown_residency`。未启用事件时，可提供可信估算或设置[时间阈值](configuration.md#history-and-cache-thresholds)。只有确认完全未命中时才填 `cached_tokens=0`。
+应用后端只需发送句柄和事件类型。目标 vLLM 实例已确定时，KVCue [默认根据经过的时间和实例新计算的提示词元数](automatic-residency.md)判断历史缓存是否可能已被淘汰。证据不足时，KVCue 会跳过预热并记录 `unknown_residency`。启用 KV 缓存事件后，KVCue 还可以估算各实例可复用的词元数，并推荐空闲实例。只有确认完全未命中时才填 `cached_tokens=0`。
 
 ## 浏览器会发送草稿吗？
 

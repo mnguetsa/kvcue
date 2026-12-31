@@ -6,11 +6,16 @@ import json
 import httpx
 import pytest
 
-from kvcue.vllm import VLLMBackend
+from kvcue.vllm import CacheSample, VLLMBackend
 
 IDLE = "vllm:num_requests_running 0\nvllm:num_requests_waiting 0.0\n"
 CHOICE = {"index": 0, "text": "unused", "finish_reason": "length"}
 USAGE = {"prompt_tokens": 4, "completion_tokens": 1}
+CONFIG = (
+    'vllm:cache_config_info{block_size="16",cache_dtype="auto",enable_prefix_caching="True",'
+    'engine="0",num_gpu_blocks="1024",prefix_caching_hash_algo="sha256"} 1.0\n'
+)
+PREFILL = 'vllm:request_prefill_kv_computed_tokens_sum{engine="0",model_name="model"} 1.25e+06\n'
 
 
 def backend(handler, **kwargs):
@@ -152,6 +157,96 @@ def test_busy(text, busy):
     async def run():
         client = backend(lambda request: httpx.Response(200, text=text))
         assert await client.busy() is busy
+        await client.aclose()
+
+    asyncio.run(run())
+
+
+def test_cache_samples_use_one_scrape_and_clear_after_failure():
+    calls = []
+    responses = iter(
+        [
+            httpx.Response(200, text=CONFIG + PREFILL),
+            httpx.Response(200, text=IDLE + CONFIG + PREFILL.replace("1.25e+06", "1300000.0")),
+            httpx.Response(503, text="private-key"),
+            httpx.Response(200, content=b"\xff"),
+        ]
+    )
+
+    def respond(request):
+        calls.append((request.method, request.url.path))
+        return next(responses)
+
+    async def run():
+        client = backend(respond)
+        assert await client.cache_sample() == CacheSample(16384, 16, 1250000, "0")
+        assert client.last_cache_sample is None
+        assert not await client.busy()
+        assert client.last_cache_sample == CacheSample(16384, 16, 1300000, "0")
+        assert await client.busy()
+        assert client.last_cache_sample is None
+        assert await client.cache_sample() is None
+        await client.aclose()
+
+    asyncio.run(run())
+    assert calls == [("GET", "/metrics")] * 4
+
+
+def test_explicit_capacity_and_busy_worker_baseline():
+    text = (
+        "# TYPE vllm:cache_config_info gauge\n"
+        'vllm:cache_config_info{block_size="16",enable_prefix_caching="True",engine="0",'
+        'kv_cache_size_tokens="8192",num_gpu_blocks="1024",other="a,b"} 1.0\n'
+        'vllm:request_prefill_kv_computed_tokens_count{engine="0",model_name="model"} 22\n'
+        'vllm:request_prefill_kv_computed_tokens_sum{engine="0",model_name="model"} 0.0 123\n'
+        'vllm:num_requests_running{engine="0",model_name="model"} 2\n'
+        'vllm:num_requests_waiting{engine="0",model_name="model"} 0\n'
+    )
+
+    async def run():
+        client = backend(lambda request: httpx.Response(200, text=text))
+        expected = CacheSample(8192, 16, 0, "0")
+        assert await client.cache_sample() == expected
+        assert await client.busy()
+        assert client.last_cache_sample == expected
+        await client.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        CONFIG,
+        PREFILL,
+        CONFIG * 2 + PREFILL,
+        CONFIG + PREFILL * 2,
+        CONFIG + PREFILL + PREFILL.replace('engine="0"', 'engine="1"'),
+        CONFIG + PREFILL.replace('engine="0"', 'engine="1"'),
+        CONFIG + PREFILL + 'vllm:num_requests_running{engine="1"} 0\n'
+        'vllm:num_requests_waiting{engine="1"} 0\n',
+        CONFIG + PREFILL.replace('engine="0",', ""),
+        CONFIG + PREFILL.replace('engine="0"', 'engine="0",engine="0"'),
+        CONFIG + PREFILL.replace('model_name="model"', 'model_name="other"'),
+        CONFIG + PREFILL.replace("1.25e+06", "-1"),
+        CONFIG + PREFILL.replace("1.25e+06", "1.5"),
+        CONFIG + PREFILL.replace("1.25e+06", "1e+999"),
+        CONFIG + PREFILL.replace("1.25e+06", "NaN"),
+        CONFIG.replace("True", "False") + PREFILL,
+        CONFIG.replace("1.0\n", "0\n") + PREFILL,
+        CONFIG.replace("block_size", "missing") + PREFILL,
+        CONFIG.replace("num_gpu_blocks", "missing") + PREFILL,
+        CONFIG.replace("1024", "0") + PREFILL,
+        CONFIG.replace("1024", "invalid") + PREFILL,
+        CONFIG.replace("1024", "1e999") + PREFILL,
+    ],
+)
+def test_unknown_turnover_preserves_valid_idle_gauges(text):
+    async def run():
+        client = backend(lambda request: httpx.Response(200, text=IDLE + text))
+        assert await client.cache_sample() is None
+        assert not await client.busy()
+        assert client.last_cache_sample is None
         await client.aclose()
 
     asyncio.run(run())

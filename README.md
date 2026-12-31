@@ -40,10 +40,15 @@ handle and a `typing` event.
 {"handle": "<returned-handle>", "event": "typing"}
 ```
 
-With [vLLM cache events enabled](https://mnguetsa.github.io/kvcue/automatic-residency/),
-KVCue checks how much history each worker can reuse. It prefers the idle
-worker with the most history cached. Smart mode starts work only if a
-large part of the chat needs rebuilding and there’s time to finish.
+The [default heuristic](https://mnguetsa.github.io/kvcue/automatic-residency/#default-heuristic)
+needs no event socket. It treats eviction as likely after at least 60
+seconds and enough new prompt processing to fill the worker’s GPU cache
+once. Smart mode prepares a long history only if the worker is idle and
+there’s enough time.
+
+[Optional vLLM KV events](https://mnguetsa.github.io/kvcue/automatic-residency/#enable-kv-events)
+let KVCue estimate how much history each worker still holds and recommend
+the idle worker with the longest match.
 
 When you press **Send**, the backend forwards your message immediately.
 It can use KVCue’s worker recommendation if one is ready.
@@ -70,9 +75,9 @@ kvcue init
 
 The smart demo reuses **7,680 synthetic tokens**. Shadow mode records
 `would_warm` and prepares none. `kvcue init` creates `kvcue.toml` in shadow
-mode. [Connect vLLM](https://mnguetsa.github.io/kvcue/quickstart/) and
-[enable automatic cache detection](https://mnguetsa.github.io/kvcue/automatic-residency/).
-Without events or a trusted estimate, KVCue skips preparation by default.
+mode. [Connect a vLLM worker](https://mnguetsa.github.io/kvcue/quickstart/)
+and [tune the defaults](https://mnguetsa.github.io/kvcue/configuration/#automatic-cache-estimates)
+before switching to smart mode.
 
 ## Results
 
@@ -86,8 +91,8 @@ least 7,680 tokens with the previous turn.
 | Idle A100s, fully evicted, six paired tests | 190.81 ms | 75.35 ms | **60.5%** |
 
 The simulation retained background traffic. The A100 tests pinned workers
-and prepared the prefix before submission. These results predate automatic
-worker selection. [Methods, p95 and limitations](https://mnguetsa.github.io/kvcue/benchmarking/).
+and prepared the prefix before submission. These results predate the
+heuristic and automatic worker selection. [Methods, p95 and limitations](https://mnguetsa.github.io/kvcue/benchmarking/).
 
 ## Documentation
 

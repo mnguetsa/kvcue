@@ -27,7 +27,7 @@ move earlier.
 | --- | --- |
 | See a hint decision without a GPU | [Installation](installation.md) and [Quickstart](quickstart.md) |
 | Connect an existing chat application | [Frontend and gateway recipes](recipes.md) |
-| Send only a handle and a typing event | [Automatic cache detection](automatic-residency.md) |
+| Send only a handle and a typing event | [Default heuristic](automatic-residency.md#default-heuristic) and [optional KV events](automatic-residency.md#enable-kv-events) |
 | Embed KVCue in a Python gateway | [Python SDK](sdk.md) |
 | Call KVCue from another service | [HTTP API](api.md) |
 | Tune when a hint should be accepted | [Configuration](configuration.md) and [CLI](cli.md) |

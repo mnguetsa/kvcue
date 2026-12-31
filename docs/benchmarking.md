@@ -122,8 +122,10 @@ make trace ARGS="--report-only --out runs/qwen"
 
 ## Test your deployment
 
-These experiments informed KVCue's admission policy. The packaged service
-still needs a live workload benchmark. [Verify prefix reuse](verification.md)
+These experiments informed KVCue's admission policy. They used modeled
+cache state or controlled worker assignments. Neither the default heuristic
+nor KV event selection has a measured latency improvement yet. Compare
+them separately against the same no-hint traffic. [Verify prefix reuse](verification.md)
 on a staging worker, then compare the same traffic with hints disabled and
 with smart mode enabled. Track [latency and worker load](monitoring.md),
 including p95 for unhinted requests, throughput and GPU time. Count skipped

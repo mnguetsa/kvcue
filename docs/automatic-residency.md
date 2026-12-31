@@ -1,31 +1,130 @@
 # Automatic cache detection
 
-Your app backend registers a prompt once per turn. When typing starts,
-it sends KVCue only this [hint](api.md#send-a-typing-hint).
+**Start without a socket.** The default setup uses the vLLM worker's HTTP
+metrics to estimate whether a long conversation has probably left the GPU cache.
+Enable **KV events** for a more precise estimate of how many tokens remain
+on each worker.
+
+Your app backend registers a prompt once per turn and saves the returned handle.
+When typing starts, it sends the same [hint](api.md#send-a-typing-hint) in both setups.
 
 ```json
-{"handle": "<handle returned by KVCue>", "event": "typing"}
+{"handle": "<returned-handle>", "event": "typing"}
 ```
 
-KVCue uses **vLLM KV events** to estimate how many consecutive tokens
-each worker can reuse. It checks worker load over HTTP and can prepare
-one idle worker. The browser never sees the handle, tokens or cache salt.
-Dynamo and LMCache are optional.
+| Setup | What KVCue can tell | When to use it |
+| --- | --- | --- |
+| [Default heuristic](#default-heuristic) | Whether enough time and new work have passed to make eviction likely | One worker, or your router already knows the target |
+| [Optional KV events](#enable-kv-events) | The length of the matching prefix observed on each worker | You need partial-hit estimates or want KVCue to recommend a worker |
+| [Explicit estimate](api.md#hint-fields-and-decisions) | The number of cached tokens your backend reports | Your gateway already tracks the chosen worker's cache |
 
-## 1. Enable events on vLLM
+A trusted `cached_tokens` value takes priority for a known worker. If you
+omit it, KVCue uses reliable events first, then the heuristic if eligible.
+Use `0` only for a known miss. Normal inference never waits for a decision.
+
+## Default heuristic
+
+Follow the [quickstart](quickstart.md) with prefix caching enabled.
+Leave `kv_events_endpoint` and `kv_events_topic` out of `kvcue.toml`.
+For one vLLM worker, you only need its direct URL, model, access to
+`/metrics` and the usual [service credentials](configuration.md#tenants-and-workers).
+With multiple workers, pin the handle to the intended worker at registration
+or configure a worker named `default`. Aggregate metrics cannot locate a chat.
+
+`kvcue init` creates a configuration in **shadow mode**. In this mode the
+service records `would_warm` when a hint qualifies and makes no generation
+request. Set `mode = "smart"` under
+`[settings]` and restart KVCue to allow warm-ups after [validation](verification.md).
+
+### How it works
+
+The heuristic uses two signals together. These are configurable starting
+points for a pilot.
+
+1. **Time.** At least 60 seconds must have passed since registration.
+   A positive cached-token estimate seen on a hint or a successful warm-up
+   restarts the observation window. Keep the handle between turns. Registering
+   again when typing starts resets the clock.
+2. **Work on that worker.** Since the first measurement, the worker must
+   have computed at least as many new prompt tokens as its GPU cache can hold.
+   An old chat on a quiet worker can stay cached, so time alone is insufficient.
+
+KVCue takes a background reading after eligible registrations. Registrations
+on the same worker share a reading, normally within five seconds. The
+next eligible hint reuses the `/metrics` request that checks worker load.
+There is no continuous polling. KVCue compares the increase in
+[computed prefill tokens](https://docs.vllm.ai/en/stable/usage/metrics/)
+with [the worker's capacity](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/config/cache.py).
+
+```text
+new prompt tokens = current computed token counter − baseline counter
+cache turnovers   = new prompt tokens / GPU cache capacity in tokens
+```
+
+For example, consider a 7,680-token chat on an idle worker that holds
+65,536 tokens. Assume there is enough time for a warm-up.
+
+| Age | New prompt tokens | Smart mode decision |
+| ---: | ---: | --- |
+| 30 seconds | 90,000 | Skip. The chat is too recent. |
+| 90 seconds | 8,000 | Skip. The worker has done little new work. |
+| 90 seconds | 65,536 | Consider a warm-up. Both conditions pass. |
+| 90 seconds | 65,536, with events showing 7,680 cached | Skip. The worker already has the history. |
+
+This estimates **likely eviction**. A popular prefix can survive heavy
+traffic, and a cold prefix can disappear sooner. For budgeting, KVCue
+assumes a full prefill when both checks pass. It still checks history
+length, missing tokens, worker load, available time and [limits](configuration.md).
+The heuristic supplies no measured hit count or worker recommendation.
+`POST /v1/placement` returns `204` for a heuristic-only decision.
+
+### Check the metrics
+
+For a local staging worker, inspect these lines privately.
+
+```sh
+curl -fsS http://127.0.0.1:8000/metrics | \
+  grep -E '^vllm:(cache_config_info|request_prefill_kv_computed_tokens_sum|num_requests_running|num_requests_waiting)[{ ]'
+```
+
+- `vllm:cache_config_info` must show prefix caching enabled and a matching
+  block size. KVCue reads `kv_cache_size_tokens` or calculates
+  `num_gpu_blocks × block_size` when that token count is absent.
+- `vllm:request_prefill_kv_computed_tokens_sum` counts newly computed prompt
+  tokens. Reused tokens do not count toward turnover.
+- The two readings must describe the same single engine. Missing data, a
+  detected counter reset or a capacity change prevents that estimate.
+  The running and waiting gauges must both show zero before a warm-up.
+
+Check [tenant counters](monitoring.md#tenant-counters) for `heuristic_checks`,
+`heuristic_unavailable` and `heuristic_evictions`. If the evidence is too
+weak, expect `unknown_residency`. You can [tune the thresholds or disable
+the fallback](configuration.md#automatic-cache-estimates).
+
+## Enable KV events
+
+KV events are optional notifications that vLLM has stored, removed or
+cleared cache blocks. KVCue matches consecutive blocks from the beginning
+of the registered prompt, under the tenant's cache salt. Matching stops
+at the first gap. Only the event path can compare cached lengths across
+[several workers](multi-worker.md#let-kvcue-choose).
+
+### 1. Start the publisher on vLLM
 
 Use an isolated staging worker on the **same host** as KVCue. Install
 [KVCue with the server extra](installation.md) in a separate Python environment.
-This example targets the [vLLM 0.36.0 event format](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/distributed/kv_events.py).
+The example targets the [vLLM 0.36.0 event format](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/distributed/kv_events.py).
 
 !!! warning "Keep the socket private"
-    Event frames contain prompt token IDs and tenant cache salts. Use a private
-    directory owned by the service account, accessible only to the worker and
-    KVCue. Never expose the stream over a public port or log the frames.
+    Event frames contain prompt token IDs and tenant cache salts. Never expose
+    this stream on a public port or log the frames. Use a directory that only
+    the service account running vLLM and KVCue can access.
 
-Have the host administrator create `/run/kvcue` with mode `0700`, owned by
-the account running both processes. You can substitute another private
-absolute path everywhere below. In the vLLM environment, run the following.
+On a Linux staging host, have the administrator provision `/run/kvcue` with
+mode `0700` for the service user. For a local test you can instead create
+a private directory with `mktemp -d` and substitute its absolute path
+everywhere below. In the vLLM environment, start or restart the worker with
+[`--kv-events-config`](https://docs.vllm.ai/en/stable/cli/serve/).
 
 ```sh
 vllm serve Qwen/Qwen3-0.6B --host 127.0.0.1 --port 8000 \
@@ -34,41 +133,23 @@ vllm serve Qwen/Qwen3-0.6B --host 127.0.0.1 --port 8000 \
   --kv-events-config '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"ipc:///run/kvcue/worker-a.sock","topic":"kv"}'
 ```
 
-Set the topic explicitly. vLLM defaults to an empty topic and KVCue
-defaults to `kv`. Use an independent worker with data-parallel rank 0,
-one full-attention group, standard text prompts and incremental event
-reporting. Match the tokenizer, template, block size and model across workers.
-This integration covers local GPU blocks. It cannot measure LMCache or
-host storage, LoRA, multimodal prefixes or sliding-window caches.
+The endpoint is a private local ZeroMQ socket. The topic is the name used
+to select messages on that socket. Set it explicitly on both sides.
+[vLLM defaults to an empty topic](https://docs.vllm.ai/en/stable/api/vllm/config/kv_events/).
+KVCue defaults to `"kv"`. If vLLM already uses an empty topic, set
+`kv_events_topic = ""` in KVCue.
 
-## 2. Try a conversation in shadow mode
+Use an independent worker with data-parallel rank 0, one full-attention group,
+standard text prompts and incremental event reporting. Match the tokenizer,
+template, block size and model across workers. The index covers local GPU
+blocks. It cannot measure LMCache or host storage, LoRA, multimodal prefixes
+or sliding-window caches.
 
-From a [checkout](installation.md#install-from-a-checkout) on the same host,
-run the SDK example in the KVCue environment. It sends two real follow-ups
-to the staging worker. Shadow mode adds no generation requests.
+### 2. Connect KVCue
 
-```sh
-python examples/chat_vllm.py --mode shadow \
-  --kv-events-endpoint ipc:///run/kvcue/worker-a.sock
-```
-
-- On the first hint, an empty listener can produce `unknown_residency`.
-  The first normal inference creates cache events.
-- On the next hint, look for `placement_at_send` with a worker and an
-  estimate. If the previous prompt remains cached and the worker is idle,
-  expect `resident_or_short` and no warm-up.
-- Compare that estimate with the top-level `cached_tokens` from the **real
-  response**. The two can differ if the prompt changes, the worker evicts
-  blocks or the hint check is still running at Send.
-
-The demo creates its own controller. To integrate the SDK, keep a
-[long-lived controller](sdk.md#automatic-cache-estimates) across conversations.
-For an HTTP service, continue below.
-
-## 3. Connect the HTTP service
-
-Save this as `kvcue-events.toml`. Start KVCue before sending traffic so it
-can observe new blocks from the beginning.
+If you ran `kvcue init`, add the two `kv_events_` keys below to the
+existing worker table. Alternatively save this complete example as
+`kvcue-events.toml`. Use a distinct socket and direct URL per worker.
 
 ```toml
 [settings]
@@ -88,8 +169,9 @@ kv_events_topic = "kv"
 decision_log = "text"
 ```
 
-Generate a temporary token for staging and give your backend the same
-credential through a private channel.
+In the KVCue environment, use the same application credential as your
+gateway. For a fresh staging test, generate a temporary token as shown.
+Start KVCue before sending traffic so it can observe new blocks.
 
 ```sh
 export KVCUE_APP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
@@ -97,69 +179,63 @@ kvcue check --config kvcue-events.toml
 kvcue serve --config kvcue-events.toml
 ```
 
-`check` verifies configuration and worker health. Verify **event delivery**
-using [tenant counters](monitoring.md#tenant-counters) after a real turn.
-Look for `residency_estimates` increasing on eligible hints. Follow the
-[rollout checklist](deployment.md#rollout-and-rollback) before switching to `smart`.
+For an embedded application, use the [Python SDK](sdk.md#optional-vllm-events)
+instead of launching the HTTP service.
 
-## 4. Connect your app backend
+### 3. Verify that events arrive
 
-Use the [authenticated HTTP API](api.md) from the backend.
+`kvcue check` and `/readyz` verify worker reachability. To test event
+delivery through the **HTTP service**, use the [authenticated API](api.md).
 
-1. **Register the history.** Send the exact prompt token IDs to
-   `POST /v1/prefixes`. Store the returned `handle` and `cache_salt` with
-   the authenticated conversation. To track the first turn, obtain the
-   salt before that inference and include it on the vLLM request.
-   Keep the same salt across turns. Replace the handle when the prompt changes.
-2. **Signal typing.** After a reply, the next time typing starts, send the
-   two fields above to `POST /v1/hints`. `queued` means the check is running.
-   Omit `cached_tokens`. The default lead time is one second.
-3. **Optionally read the choice.** While the user types, send only the
-   handle to `POST /v1/placement`. A response such as
-   `{"worker":"worker_a","cached_tokens":7680}` is a snapshot. A `204` means
-   there is no usable choice. A recommendation can precede warm-up completion.
-4. **Send immediately.** Your router makes the final decision. Prefer
-   the suggested worker if it still has capacity. Use normal routing
-   if no suggestion is ready. Reuse requires the same prefix and salt.
-   [Verify actual hits](verification.md) on the follow-up.
+1. Register the exact prompt token IDs with `POST /v1/prefixes`. Keep the
+   returned `handle` and `cache_salt` on the server. Pass the same salt to
+   vLLM on ordinary inference from the first request.
+2. After that inference finishes, send the hint at the top of this page
+   without `cached_tokens`. Use at least 4,096 history tokens. `queued` means
+   the check was scheduled.
+3. Check `GET /v1/metrics`. An increase in `residency_estimates` confirms
+   that a hint found a usable event estimate. An increase in
+   `heuristic_evictions` alone indicates that the fallback ran.
+4. While the user types, optionally call [`POST /v1/placement`](api.md#read-a-worker-recommendation).
+   A result such as `{"worker":"worker_a","cached_tokens":7680}` is a snapshot.
+   Send the actual message immediately with the same prefix and salt.
+   [Verify reuse](verification.md) on the follow-up.
 
-## How KVCue decides
+For an independent **SDK test** from a [checkout](installation.md#install-from-a-checkout),
+run the following against the same staging worker. It sends two real follow-ups
+and runs its own controller in shadow mode.
 
-KVCue indexes [block stores and removals](https://github.com/vllm-project/vllm/blob/v0.36.0/vllm/v1/core/block_pool.py)
-separately for each worker. The index matches full blocks from the start
-of the registered prompt, under the tenant's salt. It counts only the
-unbroken prefix. Cached blocks beyond a gap cannot extend the match.
+```sh
+python examples/chat_vllm.py --mode shadow \
+  --kv-events-endpoint ipc:///run/kvcue/worker-a.sock
+```
 
-For [multiple workers](multi-worker.md), omit `worker` at registration.
-KVCue checks the longest known prefix first, skips busy or reserved workers
-and rechecks the chosen estimate after reading `/metrics`. Pinning a worker
-limits the search to that worker.
+An empty listener can produce `unknown_residency` on the first hint.
+After the first real inference, compare `placement_at_send` on the second
+hint with `cached_tokens` from the response. Expect `resident_or_short`
+if the previous prefix is still cached and the worker is idle.
 
-For an 8,192-token history, suppose A holds 6,144 tokens and B holds 2,048.
+## If events stop
 
-| Situation | Default smart decision |
-| --- | --- |
-| A is idle | Recommend A. Only 2,048 tokens are missing, so skip preparation. |
-| A is busy and B is idle | Consider preparing B. Its 6,144 missing tokens clear both thresholds. Time and capacity checks still apply. |
-| Both are busy | Skip preparation. |
-| Neither estimate is trustworthy | Skip with `unknown_residency`. |
+A listener cannot scan existing GPU memory. KVCue discards old evidence
+on a disconnect, sequence gap, malformed batch, index overflow or 60 seconds
+without fresh GPU evidence. A quiet worker can also time out. The listener
+reconnects automatically and learns from new events. A late subscriber can
+miss earlier blocks or duplicate copies.
 
-## When an estimate is unavailable
+- **One worker or a pinned target** can use the default heuristic until a
+  reliable event estimate returns. To require direct estimates, set
+  `heuristic_enabled = false` and leave the age-only override unset.
+- **An unpinned pool** can still use workers with trustworthy events.
+  If none qualifies, KVCue skips preparation. It never picks a worker
+  based on aggregate pressure alone.
+- **Normal messages** always follow the application's usual inference path.
 
-Events are best effort. A new listener cannot scan existing GPU memory.
-Until it observes enough evidence, an unseen prefix has **unknown** residency.
-KVCue can identify a miss from a complete stream, a cache-clear event or
-a tracked eviction. A late subscriber can still recognize a fully observed
-prefix. If it missed an earlier duplicate copy, a later removal can
-underestimate what remains. KVCue discards old evidence after disconnects, sequence gaps,
-invalid batches, index overflow or 60 seconds without fresh GPU evidence.
-A quiet worker can also time out.
+The event timeout and minimum heuristic age are independent settings.
+Neither is a vLLM eviction timer. To turn off event subscriptions, remove
+both `kv_events_` keys from each worker and restart KVCue. Remove any
+`[residency]` limits too. To stop publishing events, restart vLLM without
+`--kv-events-config`.
 
-Tune [per-worker limits](configuration.md#automatic-cache-estimates) for your
-deployment. Without events you can still supply an explicit estimate for
-a pinned worker. Use zero only for a known miss.
-
-The event integration was tested locally with synthetic events, including
-the vLLM 0.36.0 publisher and two-worker HTTP tests with simulated inference.
-The [earlier A100 results](benchmarking.md#controlled-a100-tests) used pinned
-workers. Measure the effect of automatic selection separately on your workload.
+The [published benchmarks](benchmarking.md) predate the heuristic and
+event-based selection. Validate the settings against your own traffic.

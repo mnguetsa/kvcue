@@ -15,9 +15,9 @@ python -m pip install "kvcue[server] @ git+https://github.com/mnguetsa/kvcue.git
 ```
 
 The `server` extra includes the SDK, CLI, vLLM connector, Starlette,
-Uvicorn and the dependencies for [automatic cache detection](automatic-residency.md).
-For an embedded Python application without vLLM event subscriptions,
-you can install the SDK and CLI alone.
+Uvicorn and the dependencies for [optional vLLM KV events](automatic-residency.md).
+For an embedded Python application, the base package includes the SDK,
+CLI and the default heuristic that uses vLLM's `/metrics`.
 
 ```sh
 python -m pip install "kvcue @ git+https://github.com/mnguetsa/kvcue.git@main"

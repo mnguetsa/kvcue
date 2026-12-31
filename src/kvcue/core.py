@@ -9,6 +9,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from .heuristic import Baseline, CachePressure
+from .vllm import VLLMBackend
+
 
 class Backend(Protocol):
     """One direct destination. Return busy if load information is unavailable."""
@@ -59,6 +62,9 @@ class Settings:
     timeout_seconds: float = 3.0
     setup_ms: float = 100
     ms_per_token: float = 0.015
+    heuristic_enabled: bool = True
+    heuristic_min_age_seconds: int = 60
+    heuristic_min_turnovers: float = 1.0
 
     def __post_init__(self):
         if self.mode not in ("off", "shadow", "smart", "active"):
@@ -74,11 +80,15 @@ class Settings:
             value = getattr(self, key)
             if key == "assume_evicted_after_seconds" and value is None:
                 continue
+            if key == "heuristic_enabled":
+                if type(value) is not bool:
+                    raise ValueError("heuristic_enabled must be a boolean")
+                continue
             if key in ("min_missing_fraction", "timing_weight"):
                 if type(value) not in (int, float) or not 0 <= value <= 1:
                     raise ValueError(f"{key} must be in [0, 1]")
                 continue
-            if key in ("timeout_seconds", "setup_ms", "ms_per_token"):
+            if key in ("timeout_seconds", "setup_ms", "ms_per_token", "heuristic_min_turnovers"):
                 if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                     raise ValueError(f"{key} must be finite and positive")
             elif type(value) is not int or value < 1:
@@ -118,6 +128,8 @@ class _Prefix:
     timer: asyncio.TimerHandle
     retry_at: float = 0
     selected: str | None = None
+    observed_at: float = 0
+    baseline: Baseline | None = None
 
 
 def _name(value):
@@ -160,6 +172,20 @@ class KVCue:
                 raise ValueError("automatic worker selection requires one model")
             if self.settings.assume_evicted_after_seconds is not None:
                 raise ValueError("cannot combine residency sources and age-based eviction")
+        cfg = self.settings
+        self._pressure: dict[str, CachePressure] = {}
+        if (
+            cfg.mode in ("smart", "shadow")
+            and cfg.heuristic_enabled
+            and cfg.allowed_hints
+            and cfg.assume_evicted_after_seconds is None
+            and cfg.heuristic_min_age_seconds < cfg.ttl_seconds
+        ):
+            self._pressure = {
+                name: CachePressure(backend, cfg.heuristic_min_age_seconds)
+                for name, backend in self._backends.items()
+                if isinstance(backend, VLLMBackend)
+            }
         self._tenants: dict[str, _Tenant] = {}
         self._entries: dict[str, _Prefix] = {}
         self._jobs: dict[str, asyncio.Task] = {}
@@ -187,10 +213,10 @@ class KVCue:
     def register(self, tenant: str, token_ids: Sequence[int], worker: str | None = None) -> str:
         """Register a completed prompt, dropping any trailing incomplete block."""
         if worker is None:
-            if not self._residency:
-                worker = "default"
-            elif len(self._backends) == 1:
+            if len(self._backends) == 1:
                 worker = next(iter(self._backends))
+            elif not self._residency:
+                worker = "default"
         if worker is not None:
             _name(worker)
             if worker not in self._backends:
@@ -217,14 +243,30 @@ class KVCue:
         registered_at = loop.time()
         expires = registered_at + cfg.ttl_seconds
         timer = loop.call_at(expires, self._remove, key)
-        self._entries[key] = _Prefix(
-            tenant, worker, tuple(token_ids[:size]), registered_at, expires, timer
-        )
+        entry = _Prefix(tenant, worker, tuple(token_ids[:size]), registered_at, expires, timer)
+        self._entries[key] = entry
+        self._observe_prefix(entry)
         self._stored += size
         state.stored += size
         state.handles += 1
         state.counts["registered"] += 1
         return key
+
+    def _observe_prefix(self, entry: _Prefix) -> None:
+        """Only track pressure for a known destination, never guess a route."""
+        pressure = self._pressure.get(entry.worker)
+        if pressure is not None and len(entry.tokens) >= max(
+            self.settings.min_history_tokens, self.settings.min_missing_tokens
+        ):
+            entry.observed_at = asyncio.get_running_loop().time()
+            entry.baseline = pressure.baseline()
+
+    def _can_estimate(self, entry: _Prefix) -> bool:
+        return (
+            entry.baseline is not None
+            and asyncio.get_running_loop().time()
+            >= entry.observed_at + self.settings.heuristic_min_age_seconds
+        )
 
     def _remove(self, key):
         entry = self._entries.pop(key, None)
@@ -304,11 +346,14 @@ class KVCue:
         budget = min(lead_ms / 1000, entry.expires - now, cfg.timeout_seconds)
         if cached_tokens is None and not self._residency:
             threshold = cfg.assume_evicted_after_seconds
-            if not smart or threshold is None or now < entry.registered_at + threshold:
+            if smart and threshold is not None and now >= entry.registered_at + threshold:
+                state.counts["estimated_eviction"] += 1
+                cached_tokens = 0
+            elif not self._can_estimate(entry):
                 return decide("unknown_residency")
-            state.counts["estimated_eviction"] += 1
-            cached_tokens = 0
         if cached_tokens is not None:
+            if cached_tokens > 0:
+                self._observe_prefix(entry)
             estimate = self._cost(tokens, cached_tokens)
             if estimate is None:
                 return decide("resident_or_short")
@@ -356,6 +401,8 @@ class KVCue:
         return (cfg.setup_ms + cfg.ms_per_token * missing) / 1000
 
     def _cached(self, entry: _Prefix, worker: str) -> int | None:
+        if worker not in self._residency:
+            return None
         try:
             count = self._residency[worker].estimate(
                 entry.tokens, cache_salt=self._tenants[entry.tenant].salt
@@ -380,6 +427,44 @@ class KVCue:
             return None
         return {"worker": entry.selected, "cached_tokens": cached}
 
+    async def _busy(self, worker: str) -> bool:
+        busy = await self._backends[worker].busy()
+        if worker in self._pressure:
+            self._pressure[worker].observe_load_check()
+        return busy is not False
+
+    async def _fallback(self, entry: _Prefix, state: _Tenant) -> int | str:
+        """Budget for a full prefill only when age and measured turnover agree."""
+        worker = entry.worker
+        if worker is None or entry.baseline is None or not self._can_estimate(entry):
+            return "unknown_residency"
+        if await self._busy(worker):
+            return "busy"
+        # A previously silent stream can recover while /metrics is in flight.
+        cached = self._cached(entry, worker)
+        if cached is not None:
+            state.counts["residency_estimates"] += 1
+            entry.selected = worker
+            if cached > 0:
+                self._observe_prefix(entry)
+            return cached
+        pressure = self._pressure[worker]
+        state.counts["heuristic_checks"] += 1
+        likely = pressure.likely_evicted(
+            entry.baseline,
+            tokens=len(entry.tokens),
+            block_size=self.settings.block_size,
+            min_turnovers=self.settings.heuristic_min_turnovers,
+        )
+        if likely is None:
+            # Re-establish evidence after a missing sample or a worker restart.
+            state.counts["heuristic_unavailable"] += 1
+            entry.baseline = pressure.baseline()
+        if not likely:
+            return "unknown_residency"
+        state.counts["heuristic_evictions"] += 1
+        return 0
+
     async def _select(self, entry: _Prefix, state: _Tenant) -> int | str:
         """Check candidates in descending prefix order, reserving one at a time."""
         pool = (entry.worker,) if entry.worker is not None else self._backends
@@ -389,14 +474,18 @@ class KVCue:
             if cached is not None:
                 candidates.append((worker, cached))
         if not candidates:
-            return "unknown_residency"
+            return await self._fallback(entry, state)
         state.counts["residency_estimates"] += 1
         reason = "capacity"
-        for worker, _ in sorted(candidates, key=lambda pair: -pair[1]):
+        for worker, observed in sorted(candidates, key=lambda pair: -pair[1]):
             if entry.worker is None and worker in self._reserved.values():
                 continue
             self._reserved[entry.tenant] = worker
-            if await self._backends[worker].busy() is not False:
+            if observed > 0:
+                # Retain this evidence even if the probe finds a busy worker
+                # or the event feed disappears while awaiting the response.
+                self._observe_prefix(entry)
+            if await self._busy(worker):
                 reason = "busy"
                 continue
             # Events can arrive (or expire) while the metrics request is running.
@@ -405,6 +494,8 @@ class KVCue:
                 reason = "unknown_residency"
                 continue
             entry.selected = worker
+            if cached > 0 and not observed:
+                self._observe_prefix(entry)
             return cached
         return reason
 
@@ -418,8 +509,8 @@ class KVCue:
                     cached = await self._select(entry, state)
                     if isinstance(cached, str):
                         return cached
-                    worker = entry.selected
-                elif await self._backends[worker].busy() is not False:
+                    worker = entry.selected or entry.worker
+                elif await self._busy(worker):
                     return "busy"
                 start = loop.time()
                 if start >= deadline:
@@ -436,6 +527,7 @@ class KVCue:
                     return "would_warm"
                 state.counts["dispatched"] += 1
                 await self._backends[worker].warm(entry.tokens, cache_salt=state.salt)
+                self._observe_prefix(entry)
                 elapsed = loop.time() - start
                 if cfg.mode == "smart":
                     # Learn only from this worker and tenant. Never lower the
@@ -513,6 +605,7 @@ class KVCue:
         for key in list(self._entries):
             self._remove(key)
         await self.drain()
+        await asyncio.gather(*(pressure.aclose() for pressure in self._pressure.values()))
         self._tenants.clear()
         # A custom backend can also implement its own residency source.
         resources = {id(r): r for r in (*self._residency.values(), *self._backends.values())}

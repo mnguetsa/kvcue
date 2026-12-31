@@ -1,7 +1,9 @@
 # Multi-worker deployment
 
 One controller can recommend **one idle vLLM worker per hint** using
-cache events. You can also pin a conversation to a specific worker.
+cache events. Without events, pin a conversation to a specific worker
+or use the worker named `default`. The [default heuristic](automatic-residency.md#default-heuristic)
+can estimate likely eviction on that worker. It cannot locate a chat across replicas.
 The router still handles the user's message, even when preparation is skipped.
 
 ![The gateway targets vLLM worker A for preparation. The router sends this chat to A and other chats to worker B.](assets/architecture.svg)
@@ -12,7 +14,7 @@ both preparation and inference.
 
 ## Let KVCue choose
 
-Follow [automatic cache detection](automatic-residency.md) on one host.
+Follow [Enable KV events](automatic-residency.md#enable-kv-events) on one host.
 Start a second independent worker on port `8001` with the same model and
 topic, a separate GPU and `ipc:///run/kvcue/worker-b.sock` as its
 `--kv-events-config` endpoint. Add this table to `kvcue-events.toml`.
@@ -192,9 +194,9 @@ kill "$KVCUE_PID"
 
 1. **Register.** Pin the prompt to a worker or enable automatic selection.
    Keep calls for that handle on the same KVCue controller process.
-2. **Hint.** Let KVCue estimate residency from events. For a pinned worker,
-   you can also provide a trusted estimate. Use `cached_tokens=0` only for
-   a known miss.
+2. **Hint.** Send the handle and event. If the event stream fails, KVCue
+   can still apply the heuristic to a pinned worker. Without a pin, it
+   needs usable events from at least one worker to recommend a route.
 3. **Send.** Route to that worker when it has capacity. Use the same
    token prefix and tenant salt. Verify the destination and inspect
    `usage.prompt_tokens_details.cached_tokens` on the real response.
@@ -218,10 +220,10 @@ measure how often hints and follow-ups would reach the same worker.
 
 ### Separate machines or containers
 
-- Automatic detection requires a private local IPC socket per worker.
+- KV event subscriptions require a private local IPC socket per worker.
   Containers on the same host can share the socket directory with restricted
   permissions. For separate hosts, use a local controller per host or pin
-  the target and provide estimates through the gateway.
+  the target and use the HTTP metrics heuristic or a trusted estimate.
 - Replace loopback with distinct private HTTPS origins such as
   `https://worker-a.internal` and `https://worker-b.internal`. Each must
   reach one specific replica. A shared load-balanced URL can route

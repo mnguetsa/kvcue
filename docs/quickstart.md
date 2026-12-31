@@ -24,8 +24,9 @@ cache and prints the worker choice, current estimate and final counters.
 ## 2. Connect one worker
 
 For a live service, install the `server` extra and choose a direct vLLM worker.
-To let KVCue estimate cached tokens, follow [automatic cache detection](automatic-residency.md).
-The steps below test the HTTP service without an event stream.
+The [default heuristic](automatic-residency.md#default-heuristic) uses
+vLLM's HTTP metrics. You can [enable KV events](automatic-residency.md#enable-kv-events)
+later for block-level estimates and automatic worker selection.
 On a dedicated staging machine with vLLM and a GPU already available, you
 can start a worker in its own terminal.
 
@@ -64,9 +65,9 @@ Wait for startup to finish before sending the request.
 
 ## 4. Register a history and send a hint
 
-The following example declares a **known cache miss** for a synthetic
-prompt. Omit `cached_tokens` with automatic detection. Without events
-or an estimate, the default policy skips preparation.
+Register a synthetic history in shadow mode. The app backend can send
+just the handle and event. This example also sends a second hint with
+a simulated cache miss to exercise the load check immediately.
 
 ```sh
 python - <<'PY'
@@ -77,21 +78,33 @@ headers = {"Authorization": "Bearer " + os.environ["KVCUE_APP_TOKEN"]}
 with httpx.Client(base_url="http://127.0.0.1:8787", headers=headers, trust_env=False) as api:
     history = {"token_ids": list(range(7680))}
     prefix = api.post("/v1/prefixes", json=history).raise_for_status().json()
-    hint = {"handle": prefix["handle"], "event": "typing", "cached_tokens": 0}
+    hint = {"handle": prefix["handle"], "event": "typing"}
     print(api.post("/v1/hints", json=hint).raise_for_status().json())
+    # Diagnostic only. In an app, use zero exclusively for a known miss.
+    simulated_miss = {**hint, "cached_tokens": 0}
+    print(api.post("/v1/hints", json=simulated_miss).raise_for_status().json())
 PY
 ```
 
-A `queued` response schedules a load check. On an idle worker, the
-service terminal should then show the final decision.
+With the default configuration the first hint returns `unknown_residency`.
+The registration is too recent to infer eviction. The second returns
+`queued` and schedules a load check. On an idle worker, the service
+terminal should show these decisions.
 
 ```text
+INFO mode=shadow event=typing tokens=7680 decision=unknown_residency
 INFO mode=shadow event=typing tokens=7680 decision=would_warm
 ```
 
 If the worker is occupied or KVCue cannot read its load, expect `busy`.
 See [troubleshooting](troubleshooting.md) for other decisions. Keep
 the handle and the returned cache salt in trusted server state.
+
+In an app, register the history once per turn and reuse its handle when
+typing starts. Without events, the default fallback needs at least 60
+seconds and enough newly computed prompt tokens since the background
+measurement to fill the worker's GPU cache once. Check
+[tenant counters](monitoring.md#tenant-counters) to see which evidence KVCue used.
 
 ## 5. Stop or proceed to staging
 

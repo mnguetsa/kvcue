@@ -3,18 +3,92 @@
 import asyncio
 import json
 import re
+from dataclasses import dataclass
+from decimal import Decimal
 from urllib.parse import urlsplit
 
 import httpx
 
 _RUNNING = "vllm:num_requests_running"
 _WAITING = "vllm:num_requests_waiting"
+_CONFIG = "vllm:cache_config_info"
+_COMPUTED = "vllm:request_prefill_kv_computed_tokens_sum"
+_SAMPLE_PREFIXES = (_CONFIG, _COMPUTED, _RUNNING + "{", _WAITING + "{")
 # vLLM exports both gauges with identical labels. Any unknown value means busy.
 _LABEL = r'[a-zA-Z_]\w*="(?:[^"\\]|\\.)*"'
 _IDLE = re.compile(
     rf"({_RUNNING}|{_WAITING}(?:_by_reason)?)"
     rf"(\{{(?:{_LABEL}(?:,{_LABEL})*)?\}})?\s+0(?:\.0+)?(?:\s+\d+)?"
 )
+_SAMPLE = re.compile(
+    rf"({_CONFIG}|{_COMPUTED}|{_RUNNING}|{_WAITING})\{{({_LABEL}(?:,{_LABEL})*)\}}"
+    r"\s+([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]{1,3})?)(?:\s+[0-9]+)?"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class CacheSample:
+    """Worker-level capacity and cumulative new prefill tokens, never a prefix hit count."""
+
+    capacity: int
+    block_size: int
+    computed: int
+    engine: str
+
+
+def _cache_sample(text: str, model: str) -> CacheSample | None:
+    """Accept only a single engine's unambiguous prefix-cache metrics."""
+    series = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith(_SAMPLE_PREFIXES):
+            continue
+        if len(line) > 65536:
+            return None
+        match = _SAMPLE.fullmatch(line)
+        if not match:
+            return None
+        name, raw_labels, raw_value = match.groups()
+        if name in series or len(raw_value) > 48:
+            return None
+        labels = {}
+        for field in re.findall(_LABEL, raw_labels):
+            key, quoted = field.split("=", 1)
+            if key in labels:
+                return None
+            labels[key] = quoted[1:-1]
+        if labels.get("model_name", model) != model:
+            return None
+        series[name] = labels, Decimal(raw_value)
+    if _CONFIG not in series or _COMPUTED not in series:
+        return None
+    config, enabled = series[_CONFIG]
+    prefill, computed = series[_COMPUTED]
+    engine = config.get("engine", "")
+    if (
+        enabled != 1
+        or config.get("enable_prefix_caching", "").lower() != "true"
+        or not re.fullmatch(r"[0-9]{1,20}", engine)
+        or prefill.get("engine") != engine
+        or any(tags.get("engine", engine) != engine for tags, _ in series.values())
+        or computed > 2**53
+        or computed != computed.to_integral_value()
+    ):
+        return None
+
+    def positive(key: str) -> int:
+        value = config.get(key, "")
+        return int(value) if re.fullmatch(r"[0-9]{1,16}", value) else 0
+
+    block_size = positive("block_size")
+    # Newer vLLM versions publish a group-aware capacity directly in tokens.
+    if config.get("kv_cache_size_tokens") in (None, "None"):
+        capacity = positive("num_gpu_blocks") * block_size
+    else:
+        capacity = positive("kv_cache_size_tokens")
+    if not 0 < block_size <= capacity <= 2**53:
+        return None
+    return CacheSample(capacity, block_size, int(computed), engine)
 
 
 def _origin(value: str) -> str:
@@ -38,9 +112,9 @@ def _origin(value: str) -> str:
     raise ValueError("Expected an HTTPS vLLM origin or a loopback HTTP origin")
 
 
-def _idle(body: bytes) -> bool:
+def _idle(text: str) -> bool:
     series = {_RUNNING: set(), _WAITING: set()}
-    for line in body.decode().splitlines():
+    for line in text.splitlines():
         line = line.strip()
         if not line.startswith((_RUNNING, _WAITING)):
             continue
@@ -79,6 +153,7 @@ class VLLMBackend:
             headers["Authorization"] = f"Bearer {api_key}"
         self._model = model
         self._timeout = timeout
+        self._last_cache_sample: CacheSample | None = None
         self._client = httpx.AsyncClient(
             base_url=_origin(base_url),
             headers=headers,
@@ -165,12 +240,27 @@ class VLLMBackend:
         except (ValueError, KeyError, TypeError, RecursionError, AttributeError):
             raise RuntimeError("Invalid vLLM completion") from None
 
+    async def _metrics(self) -> str:
+        try:
+            return (await self._read("/metrics", 2 * 1024**2)).decode()
+        except (RuntimeError, UnicodeError):
+            return ""
+
+    async def cache_sample(self) -> CacheSample | None:
+        """Read a turnover baseline, even if the worker has active requests."""
+        return _cache_sample(await self._metrics(), self._model)
+
+    @property
+    def last_cache_sample(self) -> CacheSample | None:
+        """Sample from the latest load check, if its metrics were usable."""
+        return self._last_cache_sample
+
     async def busy(self) -> bool:
         """Skip speculation unless every running and waiting gauge is present and zero."""
-        try:
-            return not _idle(await self._read("/metrics", 2 * 1024**2))
-        except (RuntimeError, UnicodeError):
-            return True
+        self._last_cache_sample = None
+        text = await self._metrics()
+        self._last_cache_sample = _cache_sample(text, self._model)
+        return not _idle(text)
 
     async def healthy(self) -> bool:
         try:

@@ -19,16 +19,16 @@ duplicate JSON keys and query strings on authenticated routes.
 
 ## Send a typing hint
 
-With [automatic cache estimates](automatic-residency.md) enabled, register
-each new history and send this body to `POST /v1/hints` when typing starts.
-Use the `handle` returned by `POST /v1/prefixes`.
+Register each new history with `POST /v1/prefixes`. When typing starts,
+send the returned `handle` and the event to `POST /v1/hints`. This works
+with a standard vLLM worker without configuring a KV event socket.
 
 ```json
 {"handle": "<returned-handle>", "event": "typing"}
 ```
 
-KVCue estimates the cached prefix on each eligible worker and checks load
-in the background. `{"decision":"queued"}` means the check was scheduled.
+KVCue uses [available cache evidence](automatic-residency.md) to decide
+whether to prepare the history. `{"decision":"queued"}` schedules a check.
 See the [final decision](monitoring.md) to learn whether KVCue prepared
 the cache or skipped the hint.
 
@@ -76,9 +76,9 @@ integer from 0 to 2,147,483,647 and valid for the target model. KVCue accepts
 one full block through `max_prefix_tokens` (16 to 32,768 tokens by default)
 and discards a trailing incomplete block.
 
-Specify `worker` to pin the handle to one worker. Omit it to let KVCue
-choose at hint time using KV events. Without events, omitting `worker`
-requires a worker named `default`.
+With one worker, you can omit `worker`. With several, specify `worker`
+to pin the handle or omit it for event-based selection. Without event
+sources, omitting `worker` in a pool requires a worker named `default`.
 To reuse the cache, route the follow-up to the prepared worker with
 the same token prefix and returned tenant salt.
 
@@ -96,11 +96,13 @@ The inference engine controls eviction of its cached blocks.
 | `cached_tokens` | Optional nonnegative integer for a pinned or single worker. Use `0` only for a known miss. | Omit for automatic detection |
 | `lead_ms` | Estimated milliseconds until submission, an integer from 1 to 60,000 | `1000` |
 
-An explicit `cached_tokens` overrides detection. Omit it for automatic
-selection across workers. JSON `null` is invalid. With automatic detection,
-an eligible hint can return `queued` and finish as `unknown_residency` if
-no worker has a reliable estimate. Without events or an estimate, the
-[defaults](configuration.md) return `unknown_residency` immediately.
+An explicit `cached_tokens` overrides detection. JSON `null` is invalid.
+If you omit the field, KVCue prefers a reliable KV event estimate.
+For a known target, smart and shadow modes can fall back to history age
+and cache pressure from vLLM's `/metrics`. If evidence is insufficient,
+expect `unknown_residency` either immediately or after `queued`. The
+heuristic cannot choose among several unpinned workers.
+
 An expired or inaccessible handle yields `unknown`. Policy decisions such
 as `short_history`, `duplicate`, `capacity` and `rate_limited` return `200`.
 
@@ -115,7 +117,8 @@ current estimated prefix length in tokens.
 ```
 
 The lookup returns `204` with no body when there is no selection or
-the estimate is unknown. It never waits for a check or forwards inference.
+the estimate is unknown. A heuristic decision alone provides no placement
+or cached-token count. The lookup never waits for a check or forwards inference.
 Your router still chooses the destination. Use your normal route immediately
 if no recommendation is available when the user sends.
 

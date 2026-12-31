@@ -47,12 +47,14 @@ appear, check `decision_log` or read [tenant counters](monitoring.md#tenant-coun
 
 - **`unknown`** — Check tenant and controller affinity. After a restart or
   expiry, register the history again and refresh the stored handle and salt.
-- **`unknown_residency`** — With [automatic detection](automatic-residency.md),
-  check the socket directory permissions, topic, block size, tenant salt,
-  freshness window and [tenant counters](monitoring.md#tenant-counters).
-  Send an ordinary salted prompt after startup. Health checks alone cannot
-  verify the stream. Without events, supply a trusted estimate for the
-  target worker. Reserve `cached_tokens = 0` for a known miss.
+- **`unknown_residency`** — Check that the [fallback heuristic](automatic-residency.md)
+  has a known worker. Inspect vLLM's `/metrics` for `vllm:cache_config_info`
+  and `vllm:request_prefill_kv_computed_tokens_sum` for the same engine.
+  A recent registration, a quiet worker or a counter reset can leave too
+  little evidence. If you use KV events, check socket
+  permissions, topic, block size, salt, freshness and
+  [tenant counters](monitoring.md#tenant-counters). Health checks alone
+  cannot verify the stream. Use `cached_tokens=0` only for a known miss.
 - **`resident_or_short`** — Check both the number and fraction of missing
   tokens. A long history can still be mostly cached. See the
   [threshold examples](configuration.md#history-and-cache-thresholds).

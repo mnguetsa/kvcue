@@ -42,6 +42,10 @@ def test_init_and_config(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("KVCUE_APP_TOKEN", key)
     cue, _ = cli.load_service(config)
     assert cue.settings.allowed_hints == ("typing", "resume")
+    assert cue.settings.heuristic_enabled is True
+    assert cue.settings.heuristic_min_age_seconds == 60
+    assert cue.settings.heuristic_min_turnovers == 1.0
+    assert not cue._residency
     asyncio.run(cue.aclose())
     config.write_text(config.read_text().replace('mode = "shadow"', 'mode = "off"'))
     invoke(monkeypatch, "check")

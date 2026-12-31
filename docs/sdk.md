@@ -75,10 +75,32 @@ and closes the listeners and backends.
 
 ## Automatic cache estimates
 
-Install the [server extra](installation.md) and follow the
-[vLLM event setup](automatic-residency.md). Give each worker a separate
-private IPC socket. In your application's startup code, create a
-controller for the workers serving the same model.
+For one vLLM worker, start with the standard SDK. The default shadow
+mode evaluates hints without generating a warm-up.
+
+```python
+from kvcue import KVCue, Settings, VLLMBackend
+
+worker = VLLMBackend("http://127.0.0.1:8000", "Qwen/Qwen3-0.6B")
+settings = Settings(mode="shadow", heuristic_enabled=True)
+cue = KVCue({"default": worker}, settings=settings, on_decision=print)
+```
+
+Call `await cue.start()` once and keep the controller alive across turns.
+After registration, send `cue.hint(tenant, handle, event="typing")`.
+In smart and shadow modes, `VLLMBackend` can use vLLM's `/metrics` to
+[infer likely eviction](automatic-residency.md) on a known worker.
+By default, the worker must have computed enough new prompt tokens to
+fill its GPU cache once since the background sample. The 60-second
+minimum age starts at registration and resets on evidence of reuse
+or a successful warm-up. Set `heuristic_enabled=False` to disable this
+fallback.
+
+### Optional vLLM events
+
+For prefix estimates and automatic worker selection, install the
+[server extra](installation.md) and follow the [vLLM event setup](automatic-residency.md).
+Use a private IPC socket per worker serving the same model.
 
 ```python
 from kvcue import KVCue, VLLMBackend, VLLMEvents
@@ -128,8 +150,9 @@ worker's model, tokenizer and chat template. The input must contain at
 least one full block and fit within `max_prefix_tokens`. KVCue copies
 complete blocks into memory and returns an opaque handle.
 
-Specify `worker` to pin the handle. With event sources, omitting `worker`
-lets KVCue choose at hint time. Without them, omission selects `"default"`.
+With one worker, KVCue selects it automatically. With several, specify
+`worker` to pin the handle. If you omit it, KVCue uses events to choose
+a worker or targets `"default"` when no event sources are configured.
 Store the handle with the authenticated conversation on the server.
 Register a fresh handle when the history or pinned target changes.
 
@@ -144,7 +167,7 @@ as the message arrives, regardless of the decision.
 | Argument | Meaning |
 | --- | --- |
 | `event` | An allowed event name. Include `"resume"` in `allowed_hints` to support reopened chats. |
-| `cached_tokens` | Leave as `None` to use event sources. A nonnegative integer overrides detection for a pinned or single worker. Pass `0` only for a known miss. |
+| `cached_tokens` | Leave as `None` to use KV events or the fallback heuristic. A nonnegative integer overrides detection for a pinned or single worker. Pass `0` only for a known miss. |
 | `lead_ms` | Estimated time until submission, an integer from 1 to 60,000 milliseconds. |
 
 ### placement
@@ -153,16 +176,17 @@ as the message arrives, regardless of the decision.
 
 Returns the worker selected using event sources and its latest estimate,
 for example `{"worker": "worker_a", "cached_tokens": 7680}`. Returns `None`
-if no recommendation or current estimate is available. The lookup is
-synchronous and never waits for a check or warm-up. To reuse a prefix,
-the gateway must send the real request to the same worker with matching
-tokens and salt. Keep a fallback route available.
+if no recommendation or current estimate is available. A heuristic
+decision alone cannot supply an exact prefix length or select a worker.
+The lookup is synchronous and never waits for a check or warm-up.
+To reuse a prefix, the gateway must send the real request to the same
+worker with matching tokens and salt. Keep a fallback route available.
 
 ## Hint decisions
 
 `queued` schedules asynchronous work. Other return values are final
-decisions. With event sources, KVCue checks estimates and worker load
-after queuing. Use [admission settings](configuration.md) to tune thresholds.
+decisions. A queued check can still skip preparation after inspecting
+cache evidence and load. Use [admission settings](configuration.md) to tune thresholds.
 
 | Immediate return | Meaning |
 | --- | --- |
@@ -170,7 +194,7 @@ after queuing. Use [admission settings](configuration.md) to tune thresholds.
 | `ignored_event` | The event is outside the configured list. |
 | `unknown` | The handle is missing, expired or belongs to another tenant. |
 | `short_history` | The full-block prefix is below the minimum history length. |
-| `unknown_residency` | No event sources, explicit estimate or applicable age assumption. |
+| `unknown_residency` | No applicable estimate or insufficient evidence to schedule a cache check. |
 | `resident_or_short` | Too few tokens or too small a fraction of the history are missing. |
 | `too_late` | Estimated preparation time exceeds the current budget. |
 | `duplicate` | This handle has pending work or is cooling down. |
@@ -180,7 +204,7 @@ after queuing. Use [admission settings](configuration.md) to tune thresholds.
 
 | Outcome after `queued` | Meaning |
 | --- | --- |
-| `unknown_residency` | No reliable automatic estimate is available. |
+| `unknown_residency` | Available evidence cannot establish how much is cached or that eviction is likely. |
 | `resident_or_short` | The estimated missing prefix falls below a configured threshold. |
 | `capacity` | Other attempts have reserved all workers with usable estimates. |
 | `would_warm` | Shadow mode passed the checks and skipped generation. |
@@ -246,7 +270,9 @@ asyncio.run(check_worker())
 
 The connector checks `/health` and reads running and waiting request
 gauges from `/metrics`. Only matching, all-zero gauges establish idle
-status. A warm-up sends the registered prefix plus one dummy suffix token
+status. With the heuristic enabled, KVCue also samples `/metrics` in the
+background after eligible registrations, batching them by worker.
+A warm-up sends the registered prefix plus one dummy suffix token
 to `/v1/completions`, requests one output token and discards it. Allow
 space for both extra tokens in the model context.
 
@@ -254,6 +280,8 @@ space for both extra tokens in the model context.
 
 Implement the four async methods of the `Backend` protocol for each
 direct inference destination. The offline example shows the interface.
+The metrics heuristic is specific to `VLLMBackend`. For other backends,
+provide a trusted estimate or a custom `Residency` source.
 
 | Method | Contract |
 | --- | --- |

@@ -50,9 +50,10 @@ error and preserves it.
 
 The template enables typing and resume hints, text decision logs and
 one worker at `http://127.0.0.1:8000`. Set its `model` and `base_url`
-to match your [vLLM setup](quickstart.md). To let KVCue estimate cached
-tokens, configure [automatic cache estimates](configuration.md#automatic-cache-estimates)
-for each worker.
+to match your [vLLM setup](quickstart.md). By default KVCue can infer
+likely eviction from elapsed time and the worker's `/metrics`. Add
+[KV events](automatic-residency.md) for per-worker prefix estimates
+and automatic worker selection.
 
 ## check
 
@@ -69,8 +70,9 @@ every configured worker, then exits. Expect `Ready in shadow mode` with
 the template. In `off` mode, KVCue validates the configuration but skips
 worker health checks.
 
-A successful check covers worker reachability. To verify the event stream,
-run `kvcue serve`, [send a hint](api.md#send-a-typing-hint) without
+A successful check covers worker reachability. To verify the cache
+signals available in your deployment, run `kvcue serve`,
+[send a hint](api.md#send-a-typing-hint) without
 `cached_tokens` and inspect [tenant counters](monitoring.md#tenant-counters).
 Verify worker metrics, model selection and [actual prefix reuse](verification.md)
 before [enabling warm-ups](deployment.md).

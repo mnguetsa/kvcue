@@ -22,10 +22,9 @@ A using [vLLM cache events](automatic-residency.md), or your gateway can
    inference [from the first turn](recipes.md#connect-the-gateway).
    Replace the handle when history changes.
 2. **When typing starts**, the gateway checks conversation ownership and
-   sends the handle and event. KVCue checks each worker's local cache
-   estimate and prefers an idle worker with the longest matching prefix.
-   Your gateway can read the [recommendation](api.md#read-a-worker-recommendation)
-   while the user types.
+   sends the handle and event. KVCue evaluates the target worker. With
+   KV events, it can [recommend an idle worker](api.md#read-a-worker-recommendation)
+   with the longest matching prefix while the user types.
 3. **On Send**, submit immediately through the usual router. Prefer the
    prepared worker only if it still has capacity. Use the same token prefix
    and salt. If the route changes or the hint service is unavailable, skip
@@ -36,9 +35,16 @@ for the event payloads and server-side state.
 
 ## How a worker gets warm
 
-With events enabled, KVCue tracks which blocks vLLM stores or removes.
-Without events the gateway can supply an estimate for a specific worker.
-By default, KVCue skips preparation if no estimate is available.
+A trusted cached-token count from the gateway takes priority. Otherwise,
+KVCue uses KV events when available to track the blocks vLLM stores or removes.
+
+On a known worker without a reliable event estimate, smart and shadow
+modes use a [fallback heuristic](automatic-residency.md). By default,
+the 60-second minimum age starts at registration and resets on evidence
+of reuse or a successful warm-up. The worker must also have computed enough
+new prompt tokens since a background measurement to fill its GPU cache
+once. This makes eviction plausible. The exact prefix length remains
+unknown. If evidence is insufficient, KVCue skips preparation.
 
 Smart mode checks the history length, the missing portion, the time
 before submission and limits on speculative work. It checks worker load

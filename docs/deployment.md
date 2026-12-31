@@ -25,11 +25,17 @@ to configure direct endpoints and coordinate worker selection with your router.
    tenant isolation and skip the hint. See the [architecture](architecture.md)
    and [vLLM security guidance](https://docs.vllm.ai/en/stable/usage/security/).
 
-For [automatic cache detection](automatic-residency.md), run KVCue on the
-workers' host. Mount their private IPC socket directory into the KVCue
-container and restrict access to the service identities. Match each socket
-to its direct worker URL. The examples below use HTTP only. Verify event
-delivery separately from readiness before relying on worker recommendations.
+The [default heuristic](automatic-residency.md) uses the worker's HTTP
+metrics. Keep the worker URL stable and allow KVCue to read cache capacity
+and computed prompt-token counters. For multiple workers without events,
+pin each history to a target or use a default worker. To disable the
+heuristic, set `heuristic_enabled = false` under `[settings]`.
+
+For optional KV events, run KVCue on the workers' host. Mount their
+private IPC socket directory into the KVCue container and restrict
+access to the service identities. Match each socket to its direct worker
+URL. The examples below use HTTP only. Verify event delivery separately
+from readiness before relying on worker recommendations.
 
 ## Docker
 
@@ -89,11 +95,12 @@ run `kubectl rollout restart deployment/kvcue` and check rollout status again.
 
 ## Scale and restart
 
-Each process holds its own handles, salts, quotas and timing estimates in
-memory. A restart invalidates that state. Re-register active histories and
-refresh the gateway’s handle and salt together. For more capacity, assign
-each gateway shard a stable controller and a disjoint set of workers. Avoid
-randomly distributing related requests across independent replicas.
+Each process holds its own handles, salts, quotas, timing estimates and
+cache observations in memory. A restart invalidates that state. Re-register
+active histories and refresh the gateway’s handle and salt together.
+For more capacity, assign each gateway shard a stable controller and a
+disjoint set of workers. Avoid randomly distributing related requests
+across independent replicas.
 
 ## Rollout and rollback
 

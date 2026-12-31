@@ -37,8 +37,9 @@ python examples/chat_vllm.py --mode smart --lead-ms 1000
    worker can rebuild the prefix in smart mode. Shadow mode only records
    the decision.
 3. **Continue the conversation.** The next hint omits the cache estimate.
-   The default policy skips speculation with `unknown_residency`. Ordinary
-   inference may still reuse blocks from the previous request.
+   The example registers a fresh history immediately before that hint,
+   so the default heuristic has too little evidence and returns
+   `unknown_residency`. Ordinary inference may still reuse cached blocks.
 
 Compare the **first** follow-up across runs. `shared_tokens` counts matching
 prefix tokens in complete blocks. `cached_tokens` comes from vLLM’s usage report for the real
@@ -47,7 +48,7 @@ preparation finished in time and the worker reused the prefix. A completed
 warm-up alone cannot establish a hit. For latency comparisons under load,
 follow the [benchmarking guide](benchmarking.md#test-your-deployment).
 
-To let KVCue infer both estimates, start vLLM with
+To compare event-based estimates on both turns, start vLLM with
 [KV events enabled](automatic-residency.md) and pass
 `--kv-events-endpoint ipc:///run/kvcue/worker-a.sock` to the script.
 Both hints then contain only the handle and event. Compare
@@ -103,10 +104,10 @@ const unbind = bindChatHints(form, conversationId, csrfToken, true);
 
 ## Connect the gateway
 
-Register the exact prompt token IDs. Include a worker name only to pin
-the target. Keep the handle and
-tenant salt with the authenticated conversation on the server. Match the
-model, chat template and tokenizer across preparation and inference.
+Register the exact prompt token IDs. Include a worker name to pin
+the target. Keep the handle and tenant salt with the authenticated
+conversation on the server. Match the model, chat template and tokenizer
+across preparation and inference.
 
 - **SDK.** Get `cue.cache_salt(tenant)` before the first inference. Register
   the completed prompt with `cue.register()` after the turn.
@@ -126,11 +127,14 @@ Choose either the [HTTP service](api.md) or the embedded [Python SDK](#python-sd
 | `cancel` | Send `POST /v1/cancel` with just the handle. Cancellation is best effort. |
 | Other event | Ignore it unless your gateway and KVCue both allow it. |
 
-With [automatic detection](automatic-residency.md) the complete hint can be
-`{"handle":"<returned-handle>","event":"typing"}`. Your gateway can read
-[the selected worker](api.md#read-a-worker-recommendation) while the user
-types. Without events, provide a trusted estimate for the chosen worker
-or KVCue skips preparation by default. Use `cached_tokens=0` only for a known miss.
+The complete hint can be `{"handle":"<returned-handle>","event":"typing"}`.
+For the [default heuristic](automatic-residency.md), register the history
+when the turn finishes and keep the handle until the history changes.
+Registering again at every keystroke resets the observation window.
+With KV events, your gateway can also read
+[the selected worker](api.md#read-a-worker-recommendation) while the user types.
+Use `cached_tokens=0` only for a known miss.
+
 The `kvcue init` template allows both `resume` and `typing` in shadow mode.
 The SDK defaults to `typing` alone. The example below enables both.
 A second hint during the same handle's cooldown can return `duplicate`.

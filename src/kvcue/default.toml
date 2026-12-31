@@ -6,7 +6,12 @@ block_size = 16
 min_history_tokens = 4096
 min_missing_tokens = 4096
 min_missing_fraction = 0.5
-# Optionally infer a miss from registration age if cached_tokens is unavailable.
+# With no reliable KV events, require both age and newly computed prefill tokens
+# equal to at least this many cache capacities on a known worker.
+heuristic_enabled = true
+heuristic_min_age_seconds = 60
+heuristic_min_turnovers = 1.0
+# Optional age-only override. Replaces the heuristic and requires events to be off.
 # assume_evicted_after_seconds = 180
 setup_ms = 100
 ms_per_token = 0.015
@@ -37,8 +42,9 @@ demo = "KVCUE_APP_TOKEN"
 base_url = "http://127.0.0.1:8000"
 model = "Qwen/Qwen3-0.6B"
 # api_key_env = "VLLM_API_KEY"
-# To let KVCue estimate cached tokens, enable KV events on vLLM and
-# set one distinct private IPC endpoint per worker. See the residency guide.
+# For block-level estimates and automatic worker selection, enable KV events and
+# set one distinct private IPC endpoint per worker. Match the vLLM topic.
+# https://mnguetsa.github.io/kvcue/automatic-residency/#enable-kv-events
 # kv_events_endpoint = "ipc:///run/kvcue/worker-a.sock"
 # kv_events_topic = "kv"
 

@@ -52,9 +52,15 @@ def render_metrics(mode: str, counters: Mapping[str, int]) -> str:
     scalar(
         "residency_estimates_total",
         "counter",
-        "Hints with at least one usable automatic cache estimate.",
+        "Hints with at least one usable event-based cache estimate.",
         count("residency_estimates"),
     )
+    for key, help_text in (
+        ("heuristic_checks", "Hints that reached the cache turnover check."),
+        ("heuristic_unavailable", "Turnover checks without comparable metrics."),
+        ("heuristic_evictions", "Turnover checks indicating likely eviction."),
+    ):
+        scalar(f"{key}_total", "counter", help_text, count(key))
     scalar(
         "prepared_tokens_total",
         "counter",

@@ -36,8 +36,9 @@ setting names cause a configuration error.
   Supply at least one tenant and stay within `max_tenants`.
 - **`[workers.<name>]`** defines one directly addressable worker. Give it
   a `base_url` and the name of the served `model`. Use HTTPS outside
-  loopback. A trailing `/v1` is optional. Without KV events, specify
-  the worker at registration or configure a worker named `default`.
+  loopback. A trailing `/v1` is optional. KVCue selects a single worker
+  automatically. With several workers and no KV events, specify a worker
+  at registration or configure a worker named `default`.
 - **`api_key_env`** optionally names the environment variable containing
   the worker's bearer credential. Use a separate credential from the
   application and monitoring tokens.
@@ -51,7 +52,26 @@ for a complete example with named vLLM endpoints.
 
 ### Automatic cache estimates
 
-To send hints with just a handle and event, [enable KV events in vLLM](automatic-residency.md).
+The [default heuristic](automatic-residency.md#default-heuristic) runs in
+`shadow` and `smart` modes on a known vLLM worker. It uses HTTP metrics.
+These defaults apply even if you omit the three keys from `[settings]`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `heuristic_enabled` | `true` | Allow an estimate when a hint omits `cached_tokens` and no usable KV event estimate exists. Set to `false` to disable background measurements and this fallback. |
+| `heuristic_min_age_seconds` | `60` | Positive whole seconds since registration, a positive cache estimate on a hint or a successful warm-up. If this reaches the handle lifetime, the heuristic cannot run. |
+| `heuristic_min_turnovers` | `1.0` | Minimum newly computed prompt tokens divided by GPU cache capacity since the baseline measurement. Must be positive and finite. |
+
+Both thresholds must pass. Raising the turnover threshold to `2.0` requires
+twice the cache capacity in new prompt tokens. No preparation occurs
+when the worker's metrics are insufficient. To require direct estimates,
+set `heuristic_enabled = false` and leave `assume_evicted_after_seconds` unset.
+
+#### Optional KV events
+
+[Enable KV events on vLLM and KVCue](automatic-residency.md#enable-kv-events)
+to estimate partial hits and compare workers. Reliable events take priority
+over the heuristic. No event endpoint is configured by default.
 Give every worker a distinct direct `base_url` and a separate socket.
 Add these keys to each worker table.
 
@@ -76,7 +96,9 @@ stale_seconds = 60
 
 By default, KVCue tracks up to 65,536 entries per worker. Estimates expire
 after 60 seconds without fresh GPU events. Exceeding capacity invalidates
-the index. KVCue skips preparation if no worker has a usable estimate.
+the index. This timeout controls event freshness independently of
+`heuristic_min_age_seconds`. If all estimates become unavailable, the
+heuristic can still run on a single or pinned worker.
 
 ### Observability
 
@@ -93,7 +115,7 @@ See [monitoring](monitoring.md) for log examples and Prometheus setup.
 | --- | --- | --- |
 | `shadow` (default) | Apply smart eligibility and load checks. Record `would_warm` if all pass. | No |
 | `smart` | Check history, estimated missing tokens, available time and load. Learn timing from successful attempts. | Yes |
-| `active` | Require an automatic or explicit estimate and use fixed missing-token and timing thresholds. Skip history length, missing fraction and learned timing checks. | Yes |
+| `active` | Require a KV event or explicit estimate. Use fixed missing-token and timing thresholds. Skip the heuristic, history length, missing fraction and learned timing checks. | Yes |
 | `off` | Return `off` before looking up the handle or contacting a worker. | No |
 
 `allowed_hints` controls which events qualify. The SDK and an omitted
@@ -113,12 +135,12 @@ All three tests must pass.
 | `min_history_tokens` | 4,096 | Minimum full-block history in smart and shadow modes. |
 | `min_missing_tokens` | 4,096 | Minimum missing tokens in every enabled mode. |
 | `min_missing_fraction` | 0.5 | Minimum missing share in smart and shadow modes, between 0 and 1 inclusive. |
-| `assume_evicted_after_seconds` | Unset | Without KV events, smart or shadow mode can assume a full miss once the registration reaches this age and the estimate is unknown. Must be shorter than `ttl_seconds`. |
+| `assume_evicted_after_seconds` | Unset | Optional age-only override for smart or shadow mode without event sources. Replaces the heuristic, even when disabled. Assume a miss at this registration age without checking cache turnover. Must be shorter than `ttl_seconds`. |
 
-Omit `cached_tokens` to use KV events. With a pinned or single worker,
-the gateway can override detection with a trusted estimate. Use `0` only
-for a known miss. Without an estimate or age assumption, KVCue records
-`unknown_residency` and skips preparation.
+Omit `cached_tokens` for automatic detection. With a pinned or single
+worker, the gateway can override detection with a trusted estimate.
+Use `0` only for a known miss. Insufficient evidence leads to
+`unknown_residency` and no generation request.
 
 | Registered tokens | Cached tokens | Missing tokens | Default smart history and cache checks |
 | ---: | ---: | ---: | --- |
