@@ -36,6 +36,26 @@ make intent-sim ARGS="--sweep --out runs/example-sweep"
 | Reproduce shared or private KV trials | [Serving setup and collection](serving/runbook.md) |
 | Compare routing at submission with advance notice | [Scheduling controls](serving/intent-scheduling.md#reproduce) |
 
+## Long-history probe
+
+After [BLIS setup](simulation/runbook.md#1-set-up-once), run the local replay.
+
+```sh
+PYTHONPATH=src python3 scripts/study_long_history.py --out runs/history-local-new
+```
+
+For an approved [two-GPU private deployment](serving/runbook.md#worker-local-hardware-validation),
+run the following command on the host after startup in place of `make private-study`.
+Use fresh namespaces via `--seed` if repeating on the same deployment.
+Stop the serving stack and copy the output directory back as usual.
+
+```sh
+PYTHONPATH=src python3 scripts/serving/history.py --out runs/history-new
+```
+
+Add `--report-only` to verify a saved directory offline. Read `report.md`.
+These idle-worker probes are separate from the 58 load trials.
+
 ## Read the hardware data
 
 Each CSV row identifies a `study`, `scenario`, `seed` and policy (`arm`).

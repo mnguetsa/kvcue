@@ -7,10 +7,10 @@ the prompt to receiving the first token (TTFT).
 
 **The result.** We could prepare KV early and improve hit rates. We did
 not find a repeatable reduction in p95 TTFT over a strong hint-free
-alternative on the tested hardware. The most useful signal in the final
-experiment was the number of unfinished requests at submission.
+alternative under load. A separate [eviction experiment](#4-what-if-a-long-history-was-evicted)
+found a large benefit for individual follow-ups on idle GPUs.
 
-Three experiments used two A100 40 GB GPUs, Qwen3-0.6B, vLLM, Dynamo
+Three load experiments used two A100 40 GB GPUs, Qwen3-0.6B, vLLM, Dynamo
 and, where specified, LMCache. The [58 trial summaries](data/a100.csv)
 cover 7,104 foreground requests across repeated conditions. Each p95
 below averages per-run 95th percentiles. Compare policies **within**
@@ -114,6 +114,37 @@ hardware or tune Dynamo. With both workers busy, the single hardware
 check gave 1,788.68 ms for reactive routing and 1,779.95 ms for Dynamo.
 [Scheduling controls and limitations](serving/intent-scheduling.md)
 
+## 4. What if a long history was evicted?
+
+In a separate experiment, both A100 workers first saw the same synthetic
+7,680-token history. Unrelated requests displaced it. Once the workers
+were idle, one received a one-token warm-up using the history and a
+dummy token. Both received the same 16-token follow-up at a fixed deadline.
+We alternated the hinted worker and included launch lag in the wait.
+
+| State and notice | Pairs | Mean wait without hint | With hint |
+| --- | ---: | ---: | ---: |
+| Evicted, 1 s | 2 | 182.04 ms | 74.08 ms |
+| Evicted, 3 s | 2 | 192.23 ms | 74.42 ms |
+| Evicted, 10 s | 2 | 198.17 ms | 77.55 ms |
+| Already resident, 1 s | 2 | 80.14 ms | 75.92 ms |
+
+Across all six evicted pairs, wait fell **60.5%**, from 190.81 to
+75.35 ms. The unhinted request and the warm-up both missed on GPU
+and host. Preparation finished in 177–187 ms, so even one second gave
+enough time. Each hinted demand then hit all 7,680 tokens on GPU.
+This moved computation earlier and required an extra generation request.
+The two resident controls show only a small difference. Two additional
+host-restore probes recovered 2,048 / 2,048 and 2,048 / 0 tokens across
+the paired workers. Neither established a full LMCache restore.
+
+The [local BLIS replay](../scripts/study_long_history.py) modeled Llama
+3.1 70B on four H200s. A single evicted follow-up fell from 571.020
+to 32.888 ms at each lead. A resident follow-up stayed at 32.888 ms.
+The hardware used Qwen3-0.6B with private LMCache pools. These probes
+assume a correct hint and an idle worker. They do not measure throughput,
+false-hint cost or sustained p95. [Reproduction steps](runbook.md#long-history-probe)
+
 ## Why the LLM-Prefetch result can coexist with ours
 
 [Shu Wang’s LLM-Prefetch](https://ieeexplore.ieee.org/abstract/document/11477382/keywords)
@@ -132,17 +163,15 @@ record arrivals but do not reveal when typing began.
 
 KVCue’s [controlled BLIS follow-ups](simulation/client-hints.md#controlled-experiments)
 also benefited from local preparation, dropping from 47.609 to 35.064 ms.
-Our final hardware test instead repeated 24 prefixes with 100 ms notice.
+Our scheduling test instead repeated 24 prefixes with 100 ms notice.
 Even mean TTFT showed no advantage from adding hints to reactive routing.
 When the prefix already hits, there is no missing history to prepare.
 
 **Evidence limit.** The public abstract and bibliographic records leave
 the exact baseline, latency statistic, model, typing interval and eviction
 rate unverified. We have no basis for treating 36% as a p95 target.
-A closer test would verify eviction of long histories between turns,
-vary typing time and idle capacity independently, and compare the same
-scheduler with hints on and off. Keep the intended send time fixed and
-report both mean and tail latency, including any delay to submission.
+Our eviction probe isolates one mechanism. It leaves the frequency of
+these favorable conditions in real traffic open.
 
 ## What the simulations and component checks established
 

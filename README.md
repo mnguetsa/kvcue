@@ -11,11 +11,15 @@ raised the full prefix hit rate from 76% to 99% while making p95 latency
 44% worse. In another, prefetch helped a shared cache, but a simpler
 local cache still served requests faster.
 
-[Read the findings](docs/findings.md) · [Inspect all 58 GPU trials](docs/data/a100.csv) · [Reproduce the experiments](docs/runbook.md)
+**An exception emerged after eviction.** In [six paired A100 probes](docs/findings.md#4-what-if-a-long-history-was-evicted),
+preparing a missing 7,680-token history on an idle worker cut mean
+wait from 190.81 to 75.35 ms. One second of notice was sufficient.
+
+[Read the findings](docs/findings.md) · [Inspect 58 load trials](docs/data/a100.csv) · [Reproduce the experiments](docs/runbook.md)
 
 ## What made the difference?
 
-In the final two-A100 experiment, one worker held the prefixes and had
+In the two-A100 scheduling experiment, one worker held the prefixes and had
 a long queue. Eight clients sent requests to a pair of vLLM workers
 with private LMCache pools. Each row covers three runs of 96 requests.
 
