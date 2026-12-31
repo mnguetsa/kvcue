@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="docs/assets/kvcue.svg" alt="" width="40" height="40" align="middle">
+  <img src="docs/assets/kvcue.svg" alt="" width="40" height="40" align="top">
   KVCue
 </h1>
 
