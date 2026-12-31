@@ -43,6 +43,13 @@ model = "Qwen/Qwen3-0.6B"
 api_key_env = "VLLM_API_KEY"
 kv_events_endpoint = {json.dumps(endpoint)}
 """
+    with configured_service(env, config) as child:
+        yield child
+
+
+@contextmanager
+def configured_service(env, config):
+    """Run a fresh loopback service until the caller finishes its measurements."""
     with socket.socket() as sock:
         sock.bind((HOST, 0))
         port = str(sock.getsockname()[1])

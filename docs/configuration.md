@@ -149,16 +149,18 @@ Use `0` only for a known miss. Insufficient evidence leads to
 | 8,192 | 4,096 | 4,096 | Eligible |
 | 32,768 | 24,576 | 8,192 | `resident_or_short` |
 
-To try the 7,680-token history cutoff used in the [benchmarks](benchmarking.md),
-edit the existing `[settings]` table. Evaluate in shadow mode before
-switching to smart mode.
+To try the [short-history settings](benchmarking.md#a100-streaming-tests),
+lower **both** token thresholds to 512 in the existing `[settings]` table.
+Lowering only the history threshold leaves the missing-token check at
+4,096. Evaluate in shadow mode first. The benchmark used `mode = "smart"`
+to perform warm-ups on an isolated worker with KV events enabled.
 
 ```toml
 [settings]
 mode = "shadow"
 allowed_hints = ["typing", "resume"]
-min_history_tokens = 7680
-min_missing_tokens = 4096
+min_history_tokens = 512
+min_missing_tokens = 512
 min_missing_fraction = 0.5
 ```
 

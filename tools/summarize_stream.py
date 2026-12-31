@@ -1,4 +1,7 @@
-"""Summarize every pair in a successful live_stream.py report, including misses.
+"""Summarize every matched set in a successful live_stream.py report, including misses.
+
+Triplets compare default and tuned typing against the same no-hint observation.
+Each comparison contains two observations per ID.
 
 Positive reductions mean shorter waits with typing. The percentile bootstrap
 resamples whole, nonoverlapping blocks of four adjacent pair IDs with replacement.
@@ -38,11 +41,11 @@ def interval(baseline, hinted):
     return [estimates[DRAWS // 40 - 1], estimates[39 * DRAWS // 40 - 1]]
 
 
-def summarize_role(rows, role, prompt_tokens):
+def summarize_role(rows, role, prompt_tokens, condition):
     result = {}
     times = []
-    for flag, name in ((False, "no_hint"), (True, "typing")):
-        values = [pair[flag][role] for pair in rows]
+    for arm, name in (("no_hint", "no_hint"), (condition, "typing")):
+        values = [pair[arm][role] for pair in rows]
         latencies = [v["ttft_ms"] for v in values]
         hits = [v["cached_tokens"] for v in values]
         if any(type(t) not in (int, float) or not math.isfinite(t) or t <= 0 for t in latencies):
@@ -68,37 +71,62 @@ def summarize_role(rows, role, prompt_tokens):
     return result
 
 
-def summarize(report, expected=None):
+def comparison(rows, history, condition):
+    n = len(rows)
+    return dict(
+        pairs=n,
+        trials=2 * n,
+        bootstrap=dict(
+            block_pairs=BLOCK, draws=DRAWS if n >= 2 * BLOCK and not n % BLOCK else 0, seed=SEED
+        ),
+        target=summarize_role(rows, "target", history + 2, condition),
+        companion=summarize_role(rows, "companion", 512, condition),
+    )
+
+
+def matched_sets(report, expected=None):
+    """Validate the experimental design and order the observations by pair ID."""
     if not isinstance(report, dict) or report.get("pass") is not True:
         raise ValueError("expected a successful report")
-    trials = report["trials"]
-    if not isinstance(trials, list) or not trials or len(trials) % 2:
-        raise ValueError("expected a nonempty list of complete pairs")
-    n = len(trials) // 2
+    trials = report.get("trials")
+    if not isinstance(trials, list) or not trials or not all(isinstance(t, dict) for t in trials):
+        raise ValueError("expected a nonempty list of trials")
+    triplets = any("condition" in t for t in trials)
+    arms = ("no_hint", "default", "tuned") if triplets else ("no_hint", "typing")
+    n, remainder = divmod(len(trials), len(arms))
     declared = report.get("pairs", n)
-    if type(declared) is not int or n != declared or (expected is not None and n != expected):
+    if (
+        remainder
+        or type(declared) is not int
+        or n != declared
+        or (expected is not None and n != expected)
+    ):
         raise ValueError("unexpected pair count")
     history = report.get("history_tokens", 7680)
     if type(history) is not int or history <= 0:
         raise ValueError("invalid history length")
     rows = [{} for _ in range(n)]
     for trial in trials:
-        number, flag = trial["pair"], trial["hint"]
+        number, flag = trial.get("pair"), trial.get("hint")
         if type(number) is not int or not 1 <= number <= n or type(flag) is not bool:
             raise ValueError("invalid pair number or hint")
-        pair = rows[number - 1]
-        if flag in pair:
+        arm = trial.get("condition") if triplets else arms[int(flag)]
+        expected_hint = arm != "no_hint"
+        if arm not in arms or flag != expected_hint:
+            raise ValueError("invalid condition or inconsistent hint")
+        group = rows[number - 1]
+        if arm in group:
             raise ValueError("duplicate arm")
-        pair[flag] = trial
-    return dict(
-        pairs=n,
-        trials=len(trials),
-        bootstrap=dict(
-            block_pairs=BLOCK, draws=DRAWS if n >= 2 * BLOCK and not n % BLOCK else 0, seed=SEED
-        ),
-        target=summarize_role(rows, "target", history + 2),
-        companion=summarize_role(rows, "companion", 512),
-    )
+        group[arm] = trial
+    return rows, history, triplets
+
+
+def summarize(report, expected=None):
+    rows, history, triplets = matched_sets(report, expected)
+    # Both comparisons use the same validated baseline in numeric pair order.
+    if triplets:
+        return {arm: comparison(rows, history, arm) for arm in ("default", "tuned")}
+    return comparison(rows, history, "typing")
 
 
 def main(argv=None):

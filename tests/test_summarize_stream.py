@@ -98,3 +98,65 @@ def test_cli_refuses_truncated_run(tmp_path, capsys):
     with pytest.raises(SystemExit, match="2"):
         tool["main"]([str(path), "--expect-pairs", "100"])
     assert not capsys.readouterr().out
+
+
+def triplets(n):
+    rows = []
+    for i in range(1, n + 1):
+        for condition, ms in (("no_hint", i * 2), ("default", i * 3), ("tuned", i)):
+            rows.append(
+                dict(
+                    pair=i,
+                    condition=condition,
+                    hint=condition != "no_hint",
+                    target=dict(ttft_ms=ms, cached_tokens=512 if condition == "tuned" else 0),
+                    companion=dict(ttft_ms=10 + ms, cached_tokens=0),
+                )
+            )
+    return {"pass": True, "pairs": n, "history_tokens": 512, "trials": rows}
+
+
+def test_triplets_share_baseline_and_match_paired_analysis(tmp_path, capsys):
+    data = triplets(100)
+    data["trials"].sort(key=lambda row: (row["condition"], row["pair"] % 4))
+    path = tmp_path / "short.json"
+    path.write_text(json.dumps(data))
+    tool["main"]([str(path), "--expect-pairs", "100"])
+    result = json.loads(capsys.readouterr().out)
+    assert set(result) == {"default", "tuned"}
+    for condition, summary in result.items():
+        subset = [
+            {k: v for k, v in row.items() if k != "condition"}
+            for row in data["trials"]
+            if row["condition"] in ("no_hint", condition)
+        ]
+        assert summary == summarize({**data, "trials": subset})
+        assert (summary["pairs"], summary["trials"]) == (100, 200)
+    for role in ("target", "companion"):
+        assert result["default"][role]["no_hint"] == result["tuned"][role]["no_hint"]
+    default = result["default"]["target"]
+    tuned = result["tuned"]["target"]
+    assert default["typing"]["hits"] == default["paired_wins"] == 0
+    assert tuned["typing"]["hits"] == tuned["paired_wins"] == 100
+    assert default["reduction_ci95_pct"] == [-50, -50]
+    assert tuned["reduction_ci95_pct"] == [50, 50]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda d: d["trials"].pop(0),
+        lambda d: d["trials"][0].update(pair=2),
+        lambda d: d["trials"][0].update(hint=True),
+        lambda d: d["trials"][1].update(hint=False),
+        lambda d: d["trials"][2].update(hint=False),
+        lambda d: d["trials"][1].update(condition="tuned"),
+        lambda d: d["trials"][2].update(condition="other"),
+        lambda d: d["trials"][1].pop("condition"),
+    ],
+)
+def test_reject_unmatched_triplets(change):
+    data = triplets(4)
+    change(data)
+    with pytest.raises(ValueError):
+        summarize(data)

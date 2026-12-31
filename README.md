@@ -83,22 +83,35 @@ before switching to smart mode.
 
 ### A100 streaming tests
 
-We ran **100 paired trials per vLLM version** on NVIDIA A100 GPUs. Each
-pair used the same fully evicted 7,680-token history, once without a hint
-and once with a typing hint one second before Send. A second request
-streamed alongside each follow-up.
+We measured the average wait from **Send to first visible text** on
+Qwen3-0.6B, with 100 matched trials per history length and vLLM version.
+Each history was fully evicted. A typing hint gave an idle worker one
+second to prepare it. A second request started at Send.
 
-The table shows the average wait from Send to the first visible text.
+**Tuned smart** uses the same smart mode with the minimum history length
+and minimum missing tokens both lowered from 4,096 to 512. The default
+settings skipped preparation below 4,096 tokens.
 
-| vLLM | Without hints | With KVCue | Improvement |
-| --- | ---: | ---: | ---: |
-| 0.35 | 170.9 ms | 104.5 ms | **38.9%** |
-| 0.36 | 132.8 ms | 55.0 ms | **58.6%** |
+**Reduction** compares no hint with tuned smart below 4,096 tokens and
+default smart at 4,096 and above. Negative values mean a longer wait.
 
-Smart mode used vLLM KV event sockets on a fixed worker for all 200 hints.
-Compare each row with its own baseline. vLLM 0.35 ran in eager mode and
-0.36 used compiled execution.
-[Measurements and confidence intervals](https://mnguetsa.github.io/kvcue/benchmarking/#a100-streaming-tests)
+| Tokens | vLLM | No hint | Default smart | Tuned smart | Reduction |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 512 | 0.35 | 88.9 ms | 92.2 ms | 99.5 ms | **-11.9%** |
+| 512 | 0.36 | 44.1 ms | 42.1 ms | 50.4 ms | **-14.4%** |
+| 1,024 | 0.35 | 91.1 ms | 90.6 ms | 98.1 ms | **-7.7%** |
+| 1,024 | 0.36 | 44.4 ms | 45.8 ms | 52.6 ms | **-18.4%** |
+| 2,048 | 0.35 | 127.0 ms | 125.5 ms | 104.6 ms | **17.6%** |
+| 2,048 | 0.36 | 60.4 ms | 59.7 ms | 50.7 ms | **16.0%** |
+| 4,096 | 0.35 | 148.0 ms | 103.3 ms | — | **30.2%** |
+| 4,096 | 0.36 | 89.9 ms | 52.5 ms | — | **41.7%** |
+| 7,680 | 0.35 | 156.2 ms | 101.5 ms | — | **35.0%** |
+| 7,680 | 0.36 | 126.5 ms | 51.5 ms | — | **59.3%** |
+
+**2,048 tokens** was the shortest history that benefited in these tests.
+We used vLLM KV events and a fixed A100 worker. Compare within each row
+because 0.35 ran in eager mode and 0.36 used compiled execution.
+[Measurements, confidence intervals and reproduction steps](https://mnguetsa.github.io/kvcue/benchmarking/#a100-streaming-tests)
 
 ### Earlier long-history experiments
 

@@ -5,11 +5,13 @@ a smart service on 8787 with typing, KV events and worker default on 8000.
 Override LIVE_SERVICE_PORT and LIVE_WORKER_PORT if needed. Enable prefix caching,
 prompt token details, 16-token blocks and at least 8,194 context tokens.
 
-Each arm fills the GPU cache with unrelated requests. A long follow-up and a
+Each arm fills the GPU cache with unrelated requests. A follow-up and a
 short, unrelated request then stream concurrently. TTFT starts at scheduled
 Send, one second after typing, and ends at the first nonempty SSE text delta.
-Use --pairs 100 for a longer run. Each block of four pairs balances which
-arm runs first and which stream is dispatched first. Progress goes to stderr.
+Use --pairs 100 and --history-tokens to repeat a published measurement.
+For short controls use --expect-skip, or add --tuned-port to compare both
+policies with one baseline. Each block of four histories balances pairwise
+order and which stream is dispatched first. Progress goes to stderr.
 """
 
 import argparse
@@ -19,7 +21,7 @@ import os
 import random
 import secrets
 import sys
-from contextlib import aclosing
+from contextlib import AsyncExitStack, aclosing
 from statistics import fmean
 from time import monotonic
 
@@ -28,7 +30,9 @@ import httpx
 from kvcue import VLLMBackend
 
 MODEL = "Qwen/Qwen3-0.6B"
+HISTORIES = (512, 1024, 2048, 4096, 7680)
 HISTORY = 7680
+COMPANION = 512
 SEED = 42
 ORIGIN = "http://127.0.0.1:" + str(int(os.getenv("LIVE_WORKER_PORT", "8000")))
 SERVICE = "http://127.0.0.1:" + str(int(os.getenv("LIVE_SERVICE_PORT", "8787")))
@@ -43,14 +47,29 @@ def check(ok, label):
         raise Failed(label)
 
 
-def schedule(pairs):
+def schedule(pairs, history_tokens=HISTORY):
     """Reproduce the same synthetic inputs and balanced ordering on each worker."""
     rng = random.Random(SEED)
     for _ in range(pairs // 4):
         order = [(a, b) for a in (False, True) for b in (False, True)]
         rng.shuffle(order)
         for hint_first, short_first in order:
-            yield hint_first, short_first, [rng.randrange(1000, 31000) for _ in range(HISTORY)]
+            # Always draw the full history to preserve pair IDs and order across lengths.
+            tokens = [rng.randrange(1000, 31000) for _ in range(HISTORY)]
+            yield hint_first, short_first, tokens[:history_tokens]
+
+
+def conditions(pair, hint_first, short_first, compare):
+    """Keep the original pair order, inserting the short-history control.
+
+    For each dispatch order in a four-history block, one history receives
+    the exact reverse of the other's condition order. Rotate the insertion
+    position so the default policy is not always measured in the middle.
+    """
+    order = ["tuned" if compare else "typing", "no_hint"]
+    if compare:
+        order.insert(((pair - 1) // 4 + int(short_first)) % 3, "default")
+    return order if hint_first else order[::-1]
 
 
 def payload(tokens, salt, count):
@@ -110,13 +129,45 @@ async def stream(client, prepared, deadline):
     )
 
 
-async def exercise(cue, worker, backend, report, pairs):
+def verify_arm(row, history_tokens, expect_skip):
+    hinted = row["hint"]
+    warm = hinted and not expect_skip
+    expected = None
+    if hinted:
+        expected = "short_history" if expect_skip else "queued"
+    check(row["admission"] == expected, "hint admission")
+    check(
+        row["counters"]
+        == {
+            "hints": int(hinted),
+            "short_history": int(hinted and expect_skip),
+            "queued": int(warm),
+            "residency_estimates": int(warm),
+            "heuristic_checks": 0,
+            "dispatched": int(warm),
+            "completed": int(warm),
+        },
+        "hint counters",
+    )
+    check(row["target"]["cached_tokens"] == (history_tokens if warm else 0), "target reuse")
+    check(row["companion"]["cached_tokens"] == 0, "companion reuse")
+    check(row["computed"] == history_tokens + 2 + COMPANION + int(warm), "prefill accounting")
+
+
+async def exercise(cue, worker, backend, report, pairs, history_tokens, expect_skip, tuned=None):
     check(not await backend.busy(), "worker busy")
     sample = backend.last_cache_sample
     check(sample and sample.block_size == 16, "worker cache metrics")
     capacity = sample.capacity
-    check(2 * HISTORY <= capacity <= 262144, "use a bounded staging cache")
-    report.update(capacity=capacity, history_tokens=HISTORY, lead_ms=1000, pairs=pairs, seed=SEED)
+    check(2 * history_tokens <= capacity <= 262144, "use a bounded staging cache")
+    report.update(
+        capacity=capacity,
+        history_tokens=history_tokens,
+        lead_ms=1000,
+        pairs=pairs,
+        seed=SEED,
+        expect_skip=expect_skip,
+    )
 
     async def prefill(tokens, salt):
         prompt = [*tokens, 1]
@@ -124,12 +175,15 @@ async def exercise(cue, worker, backend, report, pairs):
         usage = r.raise_for_status().json()["usage"]
         check(usage_hits(usage, prompt, 1) == 0, "unexpected seed or pressure hit")
 
-    async def metrics():
-        return (await cue.get("/v1/metrics")).raise_for_status().json()
+    async def metrics(service):
+        return (await service.get("/v1/metrics")).raise_for_status().json()
 
-    async def hint(handle):
-        r = await cue.post("/v1/hints", json={**handle, "event": "typing"})
+    async def hint(service, handle):
+        r = await service.post("/v1/hints", json={**handle, "event": "typing"})
         return r.raise_for_status().json()["decision"]
+
+    async def forget(service, handle):
+        (await service.post("/v1/forget", json=handle)).raise_for_status()
 
     async def send(streams, deadline):
         await asyncio.sleep(max(0, deadline - monotonic()))
@@ -138,43 +192,57 @@ async def exercise(cue, worker, backend, report, pairs):
     # Prime two HTTP connections and the streaming path outside the timed trials.
     await asyncio.gather(
         *(
-            stream(worker, prepare_stream([31] * 512, secrets.token_urlsafe()), monotonic())
+            stream(worker, prepare_stream([31] * COMPANION, secrets.token_urlsafe()), monotonic())
             for _ in range(2)
         )
     )
-    # Rotate two sets of unrelated salts to bound the subscriber's event index.
+    # Keep the pressure salts distinct between adjacent arms, even across histories.
+    compare = tuned is not None
+    clients = [cue, tuned] if compare else [cue]
+    labels = ("no_hint", "default", "tuned") if compare else ("no_hint", "typing")
     fills = [
         [
             (secrets.token_urlsafe(), min(8192, capacity + 1024 - i))
             for i in range(0, capacity + 1024, 8192)
         ]
-        for _ in range(2)
+        for _ in labels
     ]
-    for pair, (hint_first, short_first, history) in enumerate(schedule(pairs), start=1):
+    trials = schedule(pairs, history_tokens)
+    for pair, (hint_first, short_first, history) in enumerate(trials, start=1):
         companion = secrets.token_urlsafe()
-        r = await cue.post("/v1/prefixes", json={"token_ids": history, "worker": "default"})
-        prefix = r.raise_for_status().json()
-        handle = {"handle": prefix["handle"]}
-        salt = prefix["cache_salt"]
-        try:
-            await prefill(history, salt)
-            for arm in range(2):
-                enabled = hint_first != bool(arm)
+        async with AsyncExitStack() as stack:
+            # Each controller owns its handle and salt. Seed both histories
+            # before applying the same eviction pressure ahead of every arm.
+            registrations = {}
+            for service in clients:
+                body = {"token_ids": history, "worker": "default"}
+                r = await service.post("/v1/prefixes", json=body)
+                prefix = r.raise_for_status().json()
+                handle = {"handle": prefix["handle"]}
+                stack.push_async_callback(forget, service, handle)
+                registrations[service] = (handle, prefix["cache_salt"])
+                await prefill(history, prefix["cache_salt"])
+            order = conditions(pair, hint_first, short_first, compare)
+            for arm, condition in enumerate(order):
+                enabled = condition != "no_hint"
+                service = tuned if condition == "tuned" else cue
+                handle, salt = registrations[service]
                 for other, length in fills[arm]:
                     await prefill([99] * length, other)
                 # Let the worker publish removals. Never gate Send on KVCue.
                 await asyncio.sleep(0.2)
-                before = await metrics()
+                before = await metrics(service)
                 initial = await backend.cache_sample()
                 check(initial, "missing prefill sample")
                 streams = [
                     prepare_stream([*history, 2, 3], salt),
-                    prepare_stream([77] * 512, companion),
+                    prepare_stream([77] * COMPANION, companion),
                 ]
                 if short_first:
                     streams.reverse()
                 result, decision = await asyncio.gather(
-                    send(streams, monotonic() + 1), hint(handle) if enabled else asyncio.sleep(0)
+                    send(streams, monotonic() + 1),
+                    hint(service, handle) if enabled else asyncio.sleep(0),
                 )
                 if short_first:
                     result.reverse()
@@ -187,15 +255,25 @@ async def exercise(cue, worker, backend, report, pairs):
                     short_first=short_first,
                     admission=decision,
                 )
+                if compare:
+                    row["condition"] = condition
                 report["trials"].append(row)
-                after = await metrics()
+                after = await metrics(service)
                 row["counters"] = {
                     k: after.get(k, 0) - before.get(k, 0)
-                    for k in ("hints", "residency_estimates", "completed")
+                    for k in (
+                        "hints",
+                        "short_history",
+                        "queued",
+                        "residency_estimates",
+                        "heuristic_checks",
+                        "dispatched",
+                        "completed",
+                    )
                 }
                 # Count new prompt tokens across warm-up and both demand streams.
                 # A warm-up adds a single suffix token when the prefix was fully cold.
-                expected = HISTORY + 2 + 512 + int(enabled)
+                expected = history_tokens + 2 + COMPANION + int(decision == "queued")
                 for _ in range(10):
                     final = await backend.cache_sample()
                     check(final, "missing post-send sample")
@@ -204,41 +282,54 @@ async def exercise(cue, worker, backend, report, pairs):
                         break
                     await asyncio.sleep(0.05)
                 print(json.dumps(row), file=sys.stderr, flush=True)
-        finally:
-            (await cue.post("/v1/forget", json=handle)).raise_for_status()
 
     report["mean_ttft_ms"] = {
         label: {
             role: round(
-                fmean(t[role]["ttft_ms"] for t in report["trials"] if t["hint"] == enabled), 3
+                fmean(
+                    t[role]["ttft_ms"]
+                    for t in report["trials"]
+                    if t.get("condition", "typing" if t["hint"] else "no_hint") == label
+                ),
+                3,
             )
             for role in ("target", "companion")
         }
-        for label, enabled in (("no_hint", False), ("typing", True))
+        for label in labels
     }
     # Keep every measured arm, including slow or missed preparations.
     for row in report["trials"]:
-        enabled = row["hint"]
-        check(row["admission"] == ("queued" if enabled else None), "hint admission")
-        check(all(n == int(enabled) for n in row["counters"].values()), "hint counters")
-        check(row["target"]["cached_tokens"] == (HISTORY if enabled else 0), "target reuse")
-        check(row["companion"]["cached_tokens"] == 0, "companion reuse")
-        check(row["computed"] == HISTORY + 2 + 512 + int(enabled), "prefill accounting")
+        verify_arm(row, history_tokens, expect_skip or row.get("condition") == "default")
 
 
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pairs", type=int, default=4)
-    pairs = parser.parse_args().pairs
+    parser.add_argument("--history-tokens", type=int, choices=HISTORIES, default=HISTORY)
+    controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--expect-skip", action="store_true", help="expect short_history")
+    controls.add_argument(
+        "--tuned-port", type=int, help="second loopback KVCue service for short histories"
+    )
+    args = parser.parse_args()
+    pairs = args.pairs
     if not 4 <= pairs <= 100 or pairs % 4:
         parser.error("--pairs must be a multiple of four from 4 to 100")
+    if args.tuned_port is not None and (
+        not 1 <= args.tuned_port <= 65535
+        or args.history_tokens >= 4096
+        or f"http://127.0.0.1:{args.tuned_port}" == SERVICE
+    ):
+        parser.error("--tuned-port requires a distinct port and a history below 4096 tokens")
     report = {"pass": False, "trials": []}
     try:
+        headers = {"Authorization": "Bearer " + os.environ["KVCUE_APP_TOKEN"]}
         async with (
+            AsyncExitStack() as stack,
             httpx.AsyncClient(
                 base_url=SERVICE,
                 trust_env=False,
-                headers={"Authorization": "Bearer " + os.environ["KVCUE_APP_TOKEN"]},
+                headers=headers,
             ) as cue,
             httpx.AsyncClient(
                 base_url=ORIGIN,
@@ -248,7 +339,18 @@ async def main():
             ) as worker,
             aclosing(VLLMBackend(ORIGIN, MODEL, api_key=os.environ["VLLM_API_KEY"])) as backend,
         ):
-            await exercise(cue, worker, backend, report, pairs)
+            tuned = None
+            if args.tuned_port is not None:
+                tuned = await stack.enter_async_context(
+                    httpx.AsyncClient(
+                        base_url=f"http://127.0.0.1:{args.tuned_port}",
+                        trust_env=False,
+                        headers=headers,
+                    )
+                )
+            await exercise(
+                cue, worker, backend, report, pairs, args.history_tokens, args.expect_skip, tuned
+            )
         report["pass"] = True
     except Exception as exc:
         report["error"] = str(exc) if type(exc) is Failed else type(exc).__name__
