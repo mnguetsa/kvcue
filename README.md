@@ -62,7 +62,9 @@ One controller supports [multiple vLLM workers](https://mnguetsa.github.io/kvcue
 
 ## Quickstart
 
-With Python 3.11+ and Git, try the in-memory demo without a GPU or model.
+### Try the offline demo
+
+With Python 3.11+ and Git, install KVCue and try it without a GPU or model.
 
 ```sh
 python3 -m venv .venv
@@ -70,13 +72,17 @@ source .venv/bin/activate
 python -m pip install "kvcue[server] @ git+https://github.com/mnguetsa/kvcue.git@main"
 kvcue demo
 kvcue demo --mode shadow
-kvcue init
 ```
 
-The smart demo reuses **7,680 synthetic tokens**. Shadow mode records
-`would_warm` and prepares none. `kvcue init` creates `kvcue.toml` in shadow
-mode. [Connect vLLM](https://mnguetsa.github.io/kvcue/quickstart/#2-connect-one-worker)
-using HTTP metrics alone or with KV events, as in the GPU tests.
+The demo uses a simulated worker. Smart mode reuses **7,680 synthetic
+tokens**. Shadow mode records `would_warm` without preparing the cache.
+
+### Use KVCue with vLLM
+
+1. [Install KVCue on your server](https://mnguetsa.github.io/kvcue/installation/#install-from-github). Skip this step if you ran the demo in the same Python environment.
+2. Run `kvcue init` to create `kvcue.toml`, then [connect a vLLM worker](https://mnguetsa.github.io/kvcue/quickstart/#2-connect-one-worker) with prefix caching enabled.
+3. [Start KVCue in shadow mode](https://mnguetsa.github.io/kvcue/quickstart/#3-start-the-service-in-shadow-mode) and [send your first hint](https://mnguetsa.github.io/kvcue/quickstart/#4-register-a-history-and-send-a-hint).
+4. [Connect your app backend](https://mnguetsa.github.io/kvcue/recipes/#connect-the-gateway) and follow the [production deployment guide](https://mnguetsa.github.io/kvcue/deployment/).
 
 > [!IMPORTANT]
 > **The event socket helps KVCue avoid spending GPU time on chat history that’s already cached.**
